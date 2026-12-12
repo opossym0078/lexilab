@@ -17,13 +17,50 @@
     isCorrect: false
   };
 
-  function toast(msg) {
+  function toast(msg, opts = {}) {
     const el = document.getElementById('toast');
     if (!el) return;
-    el.textContent = msg;
+    el.innerHTML = '';
+    const span = document.createElement('span');
+    span.textContent = msg;
+    el.appendChild(span);
+
+    if (opts.actionLabel && typeof opts.onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.textContent = opts.actionLabel;
+      btn.addEventListener('click', () => {
+        clearTimeout(toast._t);
+        el.classList.add('hidden');
+        opts.onAction();
+      });
+      el.appendChild(btn);
+    }
+
     el.classList.remove('hidden');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.add('hidden'), 2600);
+    const ms = opts.duration || (opts.actionLabel ? 4500 : 2600);
+    toast._t = setTimeout(() => el.classList.add('hidden'), ms);
+  }
+
+  function markKnownWithUndo(card, onMarked, onUndone) {
+    if (!card) return;
+    Store.setCardKnown(card.id, true);
+    if (typeof onMarked === 'function') onMarked();
+    toast(`«${card.en}» отмечено как знакомое`, {
+      actionLabel: 'Отменить',
+      onAction: () => {
+        Store.setCardKnown(card.id, false);
+        if (typeof onUndone === 'function') onUndone();
+        else renderCurrentView(false);
+        toast(`«${card.en}» возвращено в тренировки`);
+      }
+    });
+  }
+
+  function refreshCurrentView(forceReset = false) {
+    renderCurrentView(forceReset);
   }
 
   function hexToRgba(hex, alpha) {
@@ -122,11 +159,11 @@
         selEl.classList.remove('hidden');
         const sel = Store.getState().prefs.selectedDeck || 'all';
         const decks = Store.getAllDecks();
-        const hardCount = Store.getCardsByDeck('hard').length;
-        const fixCount = Store.getCardsByDeck('fixes').length;
+        const hardCount = Store.getStudyCards('hard').length;
+        const fixCount = Store.getStudyCards('fixes').length;
         const opts = [
-          { id: 'all', label: `Все колоды (${Store.getAllCards().length})` },
-          ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getCardsByDeck(d.id).length})` })),
+          { id: 'all', label: `Все колоды (${Store.getStudyCards('all').length})` },
+          ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getStudyCards(d.id).length})` })),
           ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : []),
           ...(fixCount > 0 ? [{ id: 'fixes', label: `Поправки (${fixCount})` }] : [])
         ];
@@ -185,15 +222,26 @@
   // =========================================================================
   // HOME WARM-UP HELPER (Freerice-style 1-question widget)
   // =========================================================================
+  const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
+
   function pickWarmupQuestion() {
-    const all = Store.getAllCards();
-    if (!all.length) return;
+    const allCards = Store.getAllCards();
+    const studyCards = Store.getStudyCards('all');
+    if (!studyCards.length) {
+      homeWarmup.card = null;
+      homeWarmup.answer = '';
+      homeWarmup.options = [];
+      homeWarmup.answered = false;
+      homeWarmup.picked = '';
+      homeWarmup.isCorrect = false;
+      return;
+    }
     const srs = Store.getState().srs;
-    const priority = all.filter((c) => !srs[c.id] || srs[c.id].due <= Date.now());
-    const pool = priority.length ? priority : all;
+    const priority = studyCards.filter((c) => !srs[c.id] || srs[c.id].due <= Date.now());
+    const pool = priority.length ? priority : studyCards;
     const card = pool[Math.floor(Math.random() * pool.length)];
 
-    const built = Modes.buildQuizOptions(card, all, 'en-ru');
+    const built = Modes.buildQuizOptions(card, allCards, 'en-ru');
     homeWarmup.card = card;
     homeWarmup.answer = built.answer;
     homeWarmup.options = built.options;
@@ -203,11 +251,56 @@
     if (window.Speech && typeof Speech.preload === 'function') Speech.preload(card);
   }
 
+  function updateHomeStats() {
+    updateHomeGoalRing();
+    const overall = Store.getDeckStats('all');
+    const knownEl = document.getElementById('homeKnownCount');
+    if (knownEl) knownEl.textContent = overall.known;
+    const summaryEl = document.getElementById('homeHeroSummary');
+    if (summaryEl) {
+      summaryEl.innerHTML = overall.due > 0
+        ? `К повторению: <strong>${overall.due}</strong> слов (и ${overall.fresh} новых).`
+        : `Долгов нет — в запасе <strong>${overall.fresh}</strong> новых слов.`;
+    }
+  }
+
+  function answerWarmup(opt, container) {
+    if (!homeWarmup.card || homeWarmup.answered) return;
+    const card = homeWarmup.card;
+    const expectedAnswer = homeWarmup.answer || Modes.cleanRuForQuiz(card.ru);
+    homeWarmup.picked = opt;
+    homeWarmup.isCorrect = opt === expectedAnswer;
+    homeWarmup.answered = true;
+    if (homeWarmup.isCorrect) {
+      if (window.Fx) Fx.ok();
+      Store.recordActivity(true);
+    } else {
+      if (window.Fx) Fx.bad();
+      Store.rateCard(card.id, 1);
+    }
+    renderWarmupInner(container);
+    updateHomeStats();
+  }
+
   function renderWarmupInner(container) {
     if (!container) return;
-    if (!homeWarmup.card) pickWarmupQuestion();
+    const allCards = Store.getAllCards();
+    if (!homeWarmup.card || Store.isCardKnown(homeWarmup.card.id) || !allCards.some((c) => c.id === homeWarmup.card.id)) {
+      pickWarmupQuestion();
+    }
     const card = homeWarmup.card;
-    if (!card) { container.innerHTML = ''; return; }
+    if (!card) {
+      container.innerHTML = `
+        <div class="warmup-top">
+          <span class="warmup-eyebrow">⚡ Быстрая разминка</span>
+          <span class="badge known">Всё знакомо</span>
+        </div>
+        <p style="margin:6px 0 12px; color:var(--text-muted); font-size:14px;">Все слова из словаря сейчас отмечены как знакомые.</p>
+        <button class="btn sm primary" id="wuOpenDict">Открыть словарь</button>
+      `;
+      container.querySelector('#wuOpenDict')?.addEventListener('click', () => navigate('dictionary'));
+      return;
+    }
     const expectedAnswer = homeWarmup.answer || Modes.cleanRuForQuiz(card.ru);
 
     container.innerHTML = `
@@ -220,18 +313,22 @@
           <span class="warmup-word">${esc(card.en)}</span>
           ${card.ipa ? `<span class="warmup-ipa">${esc(card.ipa)}</span>` : ''}
         </div>
-        <button class="icon-btn sm" id="wuSpeak" title="Озвучить">
-          <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-        </button>
+        <div class="warmup-prompt-actions">
+          <button class="btn sm known-btn" id="wuKnown" title="Уже знаю это слово — убрать из тренировок">${CHECK_SVG} Знаю</button>
+          <button class="icon-btn sm" id="wuSpeak" title="Озвучить (R)">
+            <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          </button>
+        </div>
       </div>
       <div class="options-grid">
-        ${homeWarmup.options.map((opt) => {
+        ${homeWarmup.options.map((opt, i) => {
           let cls = 'opt-btn';
           if (homeWarmup.answered) {
             if (opt === expectedAnswer) cls += ' correct';
             else if (opt === homeWarmup.picked) cls += ' wrong';
           }
           return `<button class="${cls}" data-wuopt="${esc(opt)}" ${homeWarmup.answered ? 'disabled' : ''}>
+            <span class="opt-key">${i + 1}</span>
             <span class="opt-text">${esc(opt)}</span>
           </button>`;
         }).join('')}
@@ -243,33 +340,47 @@
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
           <button class="btn sm tinted" id="wuOpenSprint">Открыть полный спринт</button>
-          <button class="btn sm primary" id="wuNext">Ещё слово →</button>
+          <button class="btn sm primary" id="wuNext">Ещё слово → <kbd class="btn-kbd">Enter</kbd></button>
         </div>
       ` : ''}
+      <div class="kbd-hint" style="margin-top:10px;">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> ещё слово</div>
     `;
 
-    container.querySelector('#wuSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
+    container.querySelector('#wuSpeak')?.addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      Speech.speak(card.en, { cardId: card.id, kind: 'word' });
+    });
+    container.querySelector('#wuKnown')?.addEventListener('click', (e) => {
+      e.currentTarget.blur();
+      if (window.Fx) Fx.ok();
+      const prevState = { ...homeWarmup, options: [...homeWarmup.options] };
+      markKnownWithUndo(
+        card,
+        () => {
+          pickWarmupQuestion();
+          renderWarmupInner(container);
+          updateHomeStats();
+        },
+        () => {
+          if (currentView === 'home') {
+            Object.assign(homeWarmup, prevState);
+            const rootEl = document.getElementById('viewRoot');
+            const wu = rootEl?.querySelector('#warmupCard');
+            if (wu) renderWarmupInner(wu);
+            updateHomeStats();
+          } else {
+            renderCurrentView(false);
+          }
+        }
+      );
+    });
     container.querySelector('#wuOpenSprint')?.addEventListener('click', () => navigate('sprint', { deck: 'all' }));
     container.querySelector('#wuNext')?.addEventListener('click', () => {
       pickWarmupQuestion();
       renderWarmupInner(container);
     });
     container.querySelectorAll('[data-wuopt]').forEach((b) => {
-      b.addEventListener('click', () => {
-        if (homeWarmup.answered) return;
-        homeWarmup.picked = b.dataset.wuopt;
-        homeWarmup.isCorrect = homeWarmup.picked === expectedAnswer;
-        homeWarmup.answered = true;
-        if (homeWarmup.isCorrect) {
-          if (window.Fx) Fx.ok();
-          Store.recordActivity(true);
-        } else {
-          if (window.Fx) Fx.bad();
-          Store.rateCard(card.id, 1);
-        }
-        renderWarmupInner(container);
-        updateHomeGoalRing();
-      });
+      b.addEventListener('click', () => answerWarmup(b.dataset.wuopt, container));
     });
   }
 
@@ -326,7 +437,7 @@
 
           <div class="hero-copy">
             <h1>Сегодня в фокусе</h1>
-            <p>
+            <p id="homeHeroSummary">
               ${overall.due > 0
                 ? `К повторению: <strong>${overall.due}</strong> слов (и ${overall.fresh} новых).`
                 : `Долгов нет — в запасе <strong>${overall.fresh}</strong> новых слов.`}
@@ -334,6 +445,7 @@
             <div class="hero-inline-stats">
               <span>Всего: <strong>${overall.total}</strong></span>
               <span>Выучено: <strong>${overall.mastered}</strong></span>
+              <span>Знакомых: <strong id="homeKnownCount">${overall.known}</strong></span>
               <span>Серия: <strong>${streak} дн.</strong></span>
             </div>
           </div>
@@ -387,7 +499,7 @@
               <p class="deck-desc">${esc(d.desc || '')}</p>
               <div class="progress-bar"><div class="progress-fill" style="width:${st.pct}%; background:${esc(acc)}"></div></div>
               <div class="deck-meta">
-                <span>Освоено ${st.pct}% (${st.mastered}/${st.total})</span>
+                <span>Освоено ${st.pct}% (${st.completed}/${st.total})</span>
                 <span>Новых: ${st.fresh}</span>
               </div>
               <div class="deck-actions">
@@ -477,7 +589,7 @@
         if (dictFilter.deck !== 'all' && c.deck !== dictFilter.deck) return false;
         const st = Store.getCardStatus(c.id);
         if (dictFilter.status === 'fixes' && !c.fix) return false;
-        if (['new', 'learning', 'hard', 'mastered'].includes(dictFilter.status) && st !== dictFilter.status) return false;
+        if (['new', 'learning', 'hard', 'mastered', 'known'].includes(dictFilter.status) && st !== dictFilter.status) return false;
         if (q) {
           const hay = `${c.en} ${c.ru} ${c.section || ''} ${c.note || ''}`.toLowerCase();
           if (!hay.includes(q)) return false;
@@ -497,11 +609,12 @@
     if (countEl) countEl.textContent = `${items.length} из ${total}`;
     if (clearBtn) clearBtn.classList.toggle('hidden', !dictFilter.q);
 
-    const statusName = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено' };
-    const statusCls = { new: '', learning: 'primary', hard: 'danger', mastered: 'success' };
+    const statusName = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено', known: 'Знакомое' };
+    const statusCls = { new: '', learning: 'primary', hard: 'danger', mastered: 'success', known: 'known' };
 
     listEl.innerHTML = items.length ? items.map((c) => {
       const st = Store.getCardStatus(c.id);
+      const isKnown = st === 'known';
       return `
         <div class="dict-row">
           <span class="dict-status-dot ${st}" title="${statusName[st]}"></span>
@@ -517,6 +630,9 @@
             ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
           </div>
           <div class="dict-actions">
+            <button class="icon-btn sm ${isKnown ? 'is-known' : ''}" data-toggleknown="${esc(c.id)}" title="${isKnown ? 'Вернуть в тренировки' : 'Отметить как знакомое'}">
+              ${CHECK_SVG}
+            </button>
             <button class="icon-btn sm" data-speak="${esc(c.en)}" data-speakid="${esc(c.id)}" title="Озвучить">
               <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
             </button>
@@ -527,6 +643,16 @@
         </div>
       `;
     }).join('') : '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>';
+
+    listEl.querySelectorAll('[data-toggleknown]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const card = Store.getAllCards().find((x) => x.id === b.dataset.toggleknown);
+        if (!card) return;
+        const nowKnown = Store.toggleCardKnown(card.id);
+        toast(nowKnown ? `«${card.en}» отмечено как знакомое` : `«${card.en}» возвращено в тренировки`);
+        updateDictionaryList(root);
+      });
+    });
 
     listEl.querySelectorAll('[data-speak]').forEach((b) => {
       b.addEventListener('click', () => Speech.speak(b.dataset.speak, { cardId: b.dataset.speakid, kind: 'word' }));
@@ -547,6 +673,7 @@
       { id: 'new', label: 'Новые' },
       { id: 'hard', label: 'Сложные' },
       { id: 'mastered', label: 'Выучено' },
+      { id: 'known', label: 'Знакомые' },
       { id: 'fixes', label: 'Поправки' }
     ];
 
@@ -648,7 +775,10 @@
         </div>
         <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-top:6px;">
           ${isEdit ? `
-            <div style="display:flex; gap:6px;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button type="button" class="btn sm known-btn ${Store.isCardKnown(card.id) ? 'active' : ''}" id="modalToggleKnown">
+                ${Store.isCardKnown(card.id) ? '✓ Знакомое (вернуть)' : '✓ Отметить знакомым'}
+              </button>
               <button type="button" class="btn sm subtle" id="modalResetSrs">Сбросить SRS</button>
               <button type="button" class="btn sm danger" id="modalDelete">Удалить</button>
             </div>
@@ -683,6 +813,12 @@
       renderCurrentView(false);
     });
 
+    body.querySelector('#modalToggleKnown')?.addEventListener('click', () => {
+      const nowKnown = Store.toggleCardKnown(card.id);
+      toast(nowKnown ? `«${card.en}» отмечено как знакомое` : `«${card.en}» возвращено в тренировки`);
+      closeModal();
+      renderCurrentView(false);
+    });
     body.querySelector('#modalResetSrs')?.addEventListener('click', () => {
       Store.resetCardSRS(card.id);
       toast('Прогресс слова сброшен');
@@ -962,7 +1098,10 @@
   // =========================================================================
   function init() {
     applyThemeAndAccent();
-    Store.subscribe(() => updateGlobalBadges());
+    Store.subscribe(() => {
+      updateGlobalBadges();
+      if (TRAINING_VIEWS.has(currentView)) syncStudyHeaderControls();
+    });
 
     // Browse navigation
     document.querySelectorAll('[data-view]').forEach((el) => {
@@ -999,6 +1138,33 @@
       if (e.key === 'Escape') {
         closeSettingsPopover();
         closeModal();
+        return;
+      }
+      if (currentView !== 'home') return;
+      const mb = document.getElementById('modalBackdrop');
+      if (mb && !mb.classList.contains('hidden')) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
+
+      const wuContainer = document.querySelector('#warmupCard');
+      if (!wuContainer || !homeWarmup.card) return;
+
+      if (homeWarmup.answered && e.key === 'Enter') {
+        if (e.target && e.target.tagName === 'A') return;
+        if (e.target && e.target.tagName === 'BUTTON' && e.target.id !== 'wuNext') return;
+        e.preventDefault();
+        pickWarmupQuestion();
+        renderWarmupInner(wuContainer);
+      } else if (!homeWarmup.answered && ['1', '2', '3', '4'].includes(e.key)) {
+        if (e.target && ['BUTTON', 'A'].includes(e.target.tagName)) return;
+        const opt = homeWarmup.options[Number(e.key) - 1];
+        if (opt !== undefined) {
+          e.preventDefault();
+          answerWarmup(opt, wuContainer);
+        }
+      } else if (e.code === 'KeyR' || e.key.toLowerCase() === 'r') {
+        if (e.target && ['BUTTON', 'A'].includes(e.target.tagName)) return;
+        Speech.speak(homeWarmup.card.en, { cardId: homeWarmup.card.id, kind: 'word' });
       }
     });
 
@@ -1040,6 +1206,6 @@
     navigate('home');
   }
 
-  window.App = { navigate, toast, updateStudyChrome };
+  window.App = { navigate, toast, updateStudyChrome, markKnownWithUndo, refreshCurrentView };
   document.addEventListener('DOMContentLoaded', init);
 })();

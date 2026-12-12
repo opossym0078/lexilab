@@ -100,13 +100,23 @@
       .trim();
   }
 
-  // Managed audio playback state (prevents overlapping voices on fast clicks)
+  // Managed audio playback state (prevents overlapping voices on fast clicks & keeps mobile/PWA audio unlocked)
   let playbackToken = 0;
-  let currentAudio = null;
+  let sharedAudio = null;
+  let currentUtterance = null;
+  let activeTimer = null;
   let pendingResolve = null;
   let lastEngine = 'none';
   const dictAudioCache = new Map();
   const preloadedUrls = new Set();
+
+  function getSharedAudio() {
+    if (!sharedAudio) {
+      sharedAudio = new Audio();
+      sharedAudio.preload = 'auto';
+    }
+    return sharedAudio;
+  }
 
   function finishPending(val = false) {
     if (pendingResolve) {
@@ -118,17 +128,19 @@
 
   function stop() {
     playbackToken += 1;
-    if (currentAudio) {
-      try {
-        currentAudio.onended = null;
-        currentAudio.onerror = null;
-        currentAudio.pause();
-        currentAudio.removeAttribute('src');
-        currentAudio.load();
-      } catch (_) {}
-      currentAudio = null;
+    if (activeTimer) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
     }
-    if (synth) {
+    if (sharedAudio) {
+      try {
+        sharedAudio.onended = null;
+        sharedAudio.onerror = null;
+        sharedAudio.pause();
+      } catch (_) {}
+    }
+    currentUtterance = null;
+    if (synth && (synth.speaking || synth.pending)) {
       try { synth.cancel(); } catch (_) {}
     }
     finishPending(false);
@@ -137,25 +149,36 @@
   function playUrl(url, rate, token) {
     return new Promise((resolve) => {
       if (token !== playbackToken) { resolve(false); return; }
-      const audio = new Audio(url);
-      currentAudio = audio;
-      audio.playbackRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
-      try { audio.preservesPitch = true; } catch (_) {}
-      try { audio.webkitPreservesPitch = true; } catch (_) {}
+      const audio = getSharedAudio();
+      audio.onended = null;
+      audio.onerror = null;
 
       let settled = false;
       const done = (ok) => {
         if (settled) return;
         settled = true;
-        if (currentAudio === audio) currentAudio = null;
+        if (activeTimer) {
+          clearTimeout(activeTimer);
+          activeTimer = null;
+        }
+        audio.onended = null;
+        audio.onerror = null;
         if (pendingResolve === resolveWait) pendingResolve = null;
         resolve(ok);
       };
       const resolveWait = (v) => done(v);
       pendingResolve = resolveWait;
 
-      audio.onended = () => done(true);
+      audio.onended = () => done(token === playbackToken);
       audio.onerror = () => done(false);
+      activeTimer = setTimeout(() => done(false), 25000);
+
+      audio.src = url;
+      const clampedRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+      audio.defaultPlaybackRate = clampedRate;
+      audio.playbackRate = clampedRate;
+      try { audio.preservesPitch = true; } catch (_) {}
+      try { audio.webkitPreservesPitch = true; } catch (_) {}
 
       const p = audio.play();
       if (p && typeof p.catch === 'function') {
@@ -201,9 +224,15 @@
     await waitForVoices();
     if (token !== playbackToken) return false;
 
-    return new Promise((resolve) => {
+    if (synth.speaking || synth.pending) {
       try { synth.cancel(); } catch (_) {}
+      await new Promise((r) => setTimeout(r, 40));
+      if (token !== playbackToken) return false;
+    }
+
+    return new Promise((resolve) => {
       const u = new SpeechSynthesisUtterance(spokenText);
+      currentUtterance = u;
       u.lang = lang;
       u.rate = Number(rate) || 1.0;
       const v = pickVoice(lang);
@@ -213,15 +242,26 @@
       const done = (ok) => {
         if (settled) return;
         settled = true;
+        if (activeTimer) {
+          clearTimeout(activeTimer);
+          activeTimer = null;
+        }
+        if (currentUtterance === u) currentUtterance = null;
         if (pendingResolve === resolveWait) pendingResolve = null;
         resolve(ok);
       };
       const resolveWait = (vOk) => done(vOk);
       pendingResolve = resolveWait;
 
-      u.onend = () => done(true);
+      u.onend = () => done(token === playbackToken);
       u.onerror = () => done(false);
-      synth.speak(u);
+      const maxMs = Math.max(4500, Math.min(20000, spokenText.length * 200));
+      activeTimer = setTimeout(() => done(true), maxMs);
+      try {
+        synth.speak(u);
+      } catch (_) {
+        done(false);
+      }
     });
   }
 
@@ -295,11 +335,22 @@
     try { fetch(url).catch(() => {}); } catch (_) {}
   }
 
+  function preloadExample(card) {
+    if (!card || !card.id || card.custom || !card.example) return;
+    ensureIndex();
+    if (!exToId.has(normKey(card.example))) return;
+    const url = `./audio/ex/${card.id}.mp3`;
+    if (preloadedUrls.has(url)) return;
+    preloadedUrls.add(url);
+    try { fetch(url).catch(() => {}); } catch (_) {}
+  }
+
   window.Speech = {
     isSupported: () => true,
     speak,
     stop,
     preload,
+    preloadExample,
     cleanForSpeech,
     getEngineLabel: () => lastEngine
   };

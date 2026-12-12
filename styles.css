@@ -484,6 +484,22 @@ h1, h2, h3 {
 .btn.subtle { background: var(--surface-2); border-color: transparent; color: var(--text); }
 .btn.danger { color: var(--danger); border-color: var(--danger-border); }
 .btn.danger:hover:not(:disabled) { background: var(--danger-bg); }
+.btn.known-btn {
+  background: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-muted);
+}
+.btn.known-btn:hover:not(:disabled) {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.btn.known-btn.active {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.btn.known-btn svg, .icon-btn.is-known svg { width: 15px; height: 15px; }
 .btn.sm { padding: 7px 14px; font-size: 13px; }
 .btn.lg { padding: 12px 22px; font-size: 15px; }
 
@@ -500,6 +516,16 @@ h1, h2, h3 {
 }
 .icon-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--border-strong); }
 .icon-btn.sm { width: 32px; height: 32px; }
+.icon-btn.is-known {
+  background: var(--success-bg);
+  border-color: var(--success-border);
+  color: var(--success);
+}
+.icon-btn.is-known:hover {
+  background: var(--success-bg);
+  border-color: var(--success);
+  color: var(--success);
+}
 
 .pill-btn {
   border: 1px solid var(--border);
@@ -553,6 +579,8 @@ h1, h2, h3 {
 .badge.danger { background: var(--danger-bg); color: var(--danger); }
 .badge.success { background: var(--success-bg); color: var(--success); }
 .badge.violet { background: var(--violet-bg); color: var(--violet); }
+.badge.known { background: rgba(14, 116, 144, 0.12); color: #0E7490; }
+[data-theme="dark"] .badge.known { background: rgba(56, 189, 248, 0.15); color: #38BDF8; }
 
 /* ==========================================================================
    Home Screen: Hero + Goal Ring + Live Freerice Warmup + Mode Pills + Decks
@@ -680,6 +708,19 @@ h1, h2, h3 {
   color: var(--text-soft);
   margin-left: 8px;
   font-weight: 400;
+}
+.warmup-prompt-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.btn-kbd {
+  margin-left: 4px;
+  background: rgba(255, 255, 255, 0.18);
+  border-color: rgba(255, 255, 255, 0.34);
+  color: inherit;
+  font-size: 10.5px;
 }
 
 /* Mode Launcher Grid */
@@ -1348,6 +1389,7 @@ kbd {
 }
 .dict-status-dot.learning { background: var(--primary); }
 .dict-status-dot.mastered { background: var(--success-bright); }
+.dict-status-dot.known { background: #0EA5E9; }
 .dict-status-dot.hard { background: var(--danger); }
 
 .dict-main { flex: 1; min-width: 0; }
@@ -1491,7 +1533,23 @@ kbd {
   z-index: 80;
   max-width: 90vw;
   text-align: center;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
 }
+.toast-action {
+  border: none;
+  background: rgba(255, 255, 255, 0.18);
+  color: inherit;
+  padding: 4px 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.toast-action:hover { background: rgba(255, 255, 255, 0.3); }
+[data-theme="dark"] .toast-action { background: rgba(10, 14, 26, 0.16); }
+[data-theme="dark"] .toast-action:hover { background: rgba(10, 14, 26, 0.28); }
 
 @keyframes fadeUp {
   from { opacity: 0; transform: translateY(6px); }
@@ -1535,6 +1593,7 @@ kbd {
   .study-deck-select { max-width: 120px; padding: 5px 8px; font-size: 12px; }
   .study-meta-pill { display: none; }
   .kbd-hint { display: none; }
+  .btn-kbd { display: none; }
   .swipe-hint { display: block; }
   .opt-key { display: none; }
 }

@@ -9,6 +9,7 @@
     customDecks: [],  // user-created decks via .docx import
     overrides: {},    // cardId -> partial edited fields
     deletedIds: [],   // hidden/deleted custom or base ids
+    knownIds: [],     // user-marked already-known word ids (excluded from training queues)
     stories: [],      // Mode 5 saved mini-stories
     stats: {          // date YYYY-MM-DD -> { reviewed, correct }
       days: {},
@@ -47,6 +48,7 @@
       return {
         ...def,
         ...parsed,
+        knownIds: Array.isArray(parsed.knownIds) ? [...new Set(parsed.knownIds)] : [],
         stats: {
           ...def.stats,
           ...(parsed.stats || {}),
@@ -210,6 +212,7 @@
   }
 
   function getCardStatus(cardId) {
+    if (isCardKnown(cardId)) return 'known';
     const s = state.srs[cardId];
     if (!s || (s.reps === 0 && s.lapses === 0)) return 'new';
     if (s.lapses >= 2 && s.interval <= 2) return 'hard';
@@ -218,9 +221,31 @@
   }
 
   function isCardDue(cardId) {
+    if (isCardKnown(cardId)) return false;
     const s = state.srs[cardId];
     if (!s) return false; // new cards handled separately
     return s.due <= Date.now();
+  }
+
+  function isCardKnown(cardId) {
+    return Array.isArray(state.knownIds) && state.knownIds.includes(cardId);
+  }
+
+  function setCardKnown(cardId, known = true) {
+    if (!Array.isArray(state.knownIds)) state.knownIds = [];
+    const exists = state.knownIds.includes(cardId);
+    if (known && !exists) {
+      state.knownIds.push(cardId);
+      save();
+    } else if (!known && exists) {
+      state.knownIds = state.knownIds.filter((id) => id !== cardId);
+      save();
+    }
+    return isCardKnown(cardId);
+  }
+
+  function toggleCardKnown(cardId) {
+    return setCardKnown(cardId, !isCardKnown(cardId));
   }
 
   function getAllDecks() {
@@ -241,6 +266,7 @@
     const all = getAllCards();
     if (!deckId || deckId === 'all') return all;
     if (deckId === 'hard') return all.filter((c) => {
+      if (isCardKnown(c.id)) return false;
       const s = state.srs[c.id];
       return s && (s.lapses > 0 || s.ease < 2.2);
     });
@@ -248,11 +274,19 @@
     return all.filter((c) => c.deck === deckId);
   }
 
+  function getStudyCards(deckId) {
+    return getCardsByDeck(deckId).filter((c) => !isCardKnown(c.id));
+  }
+
   function getDeckStats(deckId) {
     const cards = getCardsByDeck(deckId);
-    let due = 0, fresh = 0, learning = 0, mastered = 0, hard = 0;
+    let due = 0, fresh = 0, learning = 0, mastered = 0, known = 0, hard = 0;
     const now = Date.now();
     for (const c of cards) {
+      if (isCardKnown(c.id)) {
+        known++;
+        continue;
+      }
       const s = state.srs[c.id];
       if (!s) {
         fresh++;
@@ -263,8 +297,9 @@
         if (s.lapses > 0 && s.interval <= 3) hard++;
       }
     }
-    const pct = cards.length ? Math.round(((mastered + learning * 0.45) / cards.length) * 100) : 0;
-    return { total: cards.length, due, fresh, learning, mastered, hard, pct };
+    const completed = mastered + known;
+    const pct = cards.length ? Math.round(((completed + learning * 0.45) / cards.length) * 100) : 0;
+    return { total: cards.length, due, fresh, learning, mastered, known, completed, hard, pct };
   }
 
   function addCustomCards(newCards, newDeckObj = null) {
@@ -310,6 +345,7 @@
     const idx = state.customCards.findIndex((c) => c.id === cardId);
     if (idx >= 0) state.customCards.splice(idx, 1);
     else if (!state.deletedIds.includes(cardId)) state.deletedIds.push(cardId);
+    if (Array.isArray(state.knownIds)) state.knownIds = state.knownIds.filter((id) => id !== cardId);
     delete state.srs[cardId];
     save();
   }
@@ -359,6 +395,7 @@
     state = {
       ...def,
       ...incoming,
+      knownIds: Array.isArray(incoming.knownIds) ? [...new Set(incoming.knownIds)] : [],
       stats: {
         ...def.stats,
         ...(incoming.stats || {}),
@@ -420,9 +457,13 @@
     getAllDecks,
     getAllCards,
     getCardsByDeck,
+    getStudyCards,
     getDeckStats,
     getCardStatus,
     isCardDue,
+    isCardKnown,
+    setCardKnown,
+    toggleCardKnown,
     rateCard,
     previewIntervals,
     recordActivity,
