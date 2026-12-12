@@ -3,10 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0F6B5E" />
+  <meta name="theme-color" content="#4255FF" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <title>LexiLab — Личный тренажёр английского</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Manrope:wght@600;700;800&display=swap" />
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
   <link rel="apple-touch-icon" href="icons/icon-192.png" />
@@ -14,111 +17,92 @@
 </head>
 <body>
   <div class="app-shell">
-    <!-- Desktop / Tablet Sidebar -->
-    <aside class="sidebar" aria-label="Навигация">
-      <div class="brand">
-        <div class="brand-mark">
-          <span>L</span><i></i>
-        </div>
-        <div class="brand-text">
-          <strong>LexiLab</strong>
-          <small>B2–C2 · Личный словарь</small>
-        </div>
-      </div>
-
-      <nav class="side-nav" id="sideNav">
-        <button class="nav-item active" data-view="home">
-          <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
-          <span>Обзор</span>
-        </button>
-        <button class="nav-item" data-view="flashcards">
-          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>
-          <span>1. Карточки SRS</span>
-          <em class="nav-badge" id="dueBadgeSide">0</em>
-        </button>
-        <button class="nav-item" data-view="cloze">
-          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/><path d="M11 14h4" stroke-dasharray="2 2"/></svg>
-          <span>2. Пропуски</span>
-        </button>
-        <button class="nav-item" data-view="nuances">
-          <svg viewBox="0 0 24 24"><path d="M4 7h7M4 17h7M15 7h5M15 17h5M11 7l4 10M11 17l4-10"/></svg>
-          <span>3. Оттенки C2</span>
-        </button>
-        <button class="nav-item" data-view="audio">
-          <svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>
-          <span>4. На слух</span>
-        </button>
-        <button class="nav-item" data-view="speak">
-          <svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>
-          <span>5. В речь</span>
+    <!-- Browse Topbar (hidden during focused study) -->
+    <header class="topbar" id="topBar">
+      <div class="topbar-inner">
+        <button class="brand-link" data-view="home" aria-label="На главную LexiLab">
+          <div class="brand-mark">
+            <span>L</span><i></i>
+          </div>
+          <div class="brand-text">
+            <strong>LexiLab</strong>
+            <small>B2–C2</small>
+          </div>
         </button>
 
-        <div class="nav-divider"></div>
-
-        <button class="nav-item" data-view="dictionary">
-          <svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 0-2 2V4z"/><path d="M5 18h14"/></svg>
-          <span>Словарь</span>
-        </button>
-        <button class="nav-item" data-view="sync">
-          <svg viewBox="0 0 24 24"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span>Импорт .docx и sync</span>
-        </button>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="mini-streak" id="sideStreak">
-          <span class="streak-dot"></span>
-          <span id="sideStreakText">Сегодня: 0 слов</span>
-        </div>
-        <div class="footer-actions">
-          <button class="icon-btn" id="themeToggleSide" title="Переключить тему" aria-label="Переключить тему">
-            <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        <nav class="top-nav" id="topNav" aria-label="Основная навигация">
+          <button class="top-nav-item active" data-view="home">Главная</button>
+          <button class="top-nav-item" data-view="modes-hub">
+            <span>Тренировка</span>
+            <em class="nav-badge" id="dueBadgeTop">0</em>
           </button>
-          <button class="icon-btn" id="accentToggleSide" title="Голос озвучки (UK / US)" aria-label="Голос озвучки">
-            <span id="accentLabelSide" class="accent-pill">UK</span>
-          </button>
-        </div>
-      </div>
-    </aside>
+          <button class="top-nav-item" data-view="dictionary">Словарь</button>
+          <button class="top-nav-item" data-view="sync">Импорт</button>
+        </nav>
 
-    <!-- Main Column -->
-    <div class="main-col">
-      <!-- Mobile Header -->
-      <header class="mobile-header">
-        <div class="brand-mini" data-view="home">
-          <div class="brand-mark sm"><span>L</span><i></i></div>
-          <strong>LexiLab</strong>
-        </div>
-        <div class="mobile-header-actions">
-          <button class="pill-btn sm" id="accentToggleMob" title="Голос озвучки">UK</button>
-          <button class="icon-btn sm" id="themeToggleMob" title="Тема" aria-label="Переключить тему">
+        <div class="top-actions">
+          <button class="streak-chip" id="topStreakChip" title="Открыть карточки SRS" aria-label="Статистика за сегодня">
+            <span class="streak-flame">🔥</span>
+            <span id="topStreakText">0 / 20</span>
+          </button>
+          <button class="icon-btn" id="fxToggle" title="Микрозвуки интерфейса" aria-label="Переключить звуковые эффекты">
+            <svg viewBox="0 0 24 24" id="fxIconOn"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+            <svg viewBox="0 0 24 24" id="fxIconOff" class="hidden"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M22 9l-6 6M16 9l6 6"/></svg>
+          </button>
+          <button class="pill-btn" id="accentToggle" title="Голос озвучки (UK / US)" aria-label="Переключить акцент озвучки">UK</button>
+          <button class="icon-btn" id="themeToggle" title="Переключить тему" aria-label="Переключить тему">
             <svg viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
           </button>
         </div>
-      </header>
-
-      <!-- Active Deck Filter Bar (shown on training views) -->
-      <div class="deck-bar hidden" id="deckBar">
-        <div class="deck-bar-inner" id="deckBarInner"></div>
       </div>
+    </header>
 
-      <!-- View Container -->
-      <main class="content" id="viewRoot" tabindex="-1"></main>
-    </div>
+    <!-- Distraction-Free Focus Study Header (shown in training modes) -->
+    <header class="study-header hidden" id="studyHeader">
+      <div class="study-header-inner">
+        <div class="study-left">
+          <button class="icon-btn sm" id="studyExitBtn" title="Вернуться на главную" aria-label="Выйти из режима тренировки">
+            <svg viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+          </button>
+          <select class="study-deck-select" id="studyDeckSelect" aria-label="Выбор колоды"></select>
+        </div>
 
-    <!-- Mobile Bottom Navigation -->
+        <nav class="study-mode-tabs" id="studyModeTabs" aria-label="Режимы тренировки">
+          <button class="study-tab" data-mode="sprint">Спринт</button>
+          <button class="study-tab" data-mode="flashcards">Карточки</button>
+          <button class="study-tab" data-mode="cloze">Пропуски</button>
+          <button class="study-tab" data-mode="nuances">Оттенки</button>
+          <button class="study-tab" data-mode="audio">На слух</button>
+          <button class="study-tab" data-mode="speak">В речь</button>
+        </nav>
+
+        <div class="study-right">
+          <span class="study-meta-pill" id="studyMetaPill">0 / 0</span>
+          <div class="settings-wrap">
+            <button class="icon-btn sm" id="studySettingsBtn" title="Настройки режима" aria-label="Настройки режима" aria-expanded="false">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09c-.658.003-1.25.396-1.51 1z"/></svg>
+            </button>
+            <div class="settings-popover hidden" id="studySettingsPopover"></div>
+          </div>
+        </div>
+      </div>
+      <div class="study-progress-track">
+        <div class="study-progress-fill" id="studyProgressFill"></div>
+      </div>
+    </header>
+
+    <!-- View Container -->
+    <main class="content" id="viewRoot" tabindex="-1"></main>
+
+    <!-- Mobile Bottom Navigation (4 clean items) -->
     <nav class="bottom-nav" id="bottomNav" aria-label="Мобильное меню">
       <button class="bnav-item active" data-view="home">
         <svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
-        <span>Обзор</span>
-      </button>
-      <button class="bnav-item" data-view="flashcards">
-        <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>
-        <span>Карточки</span>
+        <span>Главная</span>
       </button>
       <button class="bnav-item" data-view="modes-hub">
-        <svg viewBox="0 0 24 24"><circle cx="7" cy="7" r="2.5"/><circle cx="17" cy="7" r="2.5"/><circle cx="7" cy="17" r="2.5"/><circle cx="17" cy="17" r="2.5"/></svg>
-        <span>Режимы</span>
+        <svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+        <span>Учить</span>
       </button>
       <button class="bnav-item" data-view="dictionary">
         <svg viewBox="0 0 24 24"><path d="M5 4h11a3 3 0 0 1 3 3v13H7a2 2 0 0 0-2 2V4z"/><path d="M5 18h14"/></svg>

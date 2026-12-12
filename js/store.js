@@ -11,7 +11,8 @@
     deletedIds: [],   // hidden/deleted custom or base ids
     stories: [],      // Mode 5 saved mini-stories
     stats: {          // date YYYY-MM-DD -> { reviewed, correct }
-      days: {}
+      days: {},
+      bestCombo: 0
     },
     prefs: {
       theme: 'light',
@@ -22,7 +23,11 @@
       fcTyping: false,
       clozeMode: 'choice',
       audioMode: 'choice',
-      audioAutoNext: false
+      audioAutoNext: false,
+      dailyGoal: 20,
+      soundFx: true,
+      sprintAutoNext: true,
+      sprintDir: 'en-ru'
     },
     gist: {
       token: '',
@@ -40,7 +45,12 @@
       return {
         ...def,
         ...parsed,
-        stats: { ...def.stats, ...(parsed.stats || {}), days: { ...((parsed.stats && parsed.stats.days) || {}) } },
+        stats: {
+          ...def.stats,
+          ...(parsed.stats || {}),
+          days: { ...((parsed.stats && parsed.stats.days) || {}) },
+          bestCombo: Number((parsed.stats && parsed.stats.bestCombo) || 0)
+        },
         prefs: { ...def.prefs, ...(parsed.prefs || {}) },
         gist: { ...def.gist, ...(parsed.gist || {}) }
       };
@@ -99,6 +109,24 @@
       }
     }
     return streak;
+  }
+
+  function updateBestCombo(combo) {
+    const val = Number(combo) || 0;
+    if (val > (state.stats.bestCombo || 0)) {
+      state.stats.bestCombo = val;
+      save();
+    }
+  }
+
+  function getDailyGoalProgress() {
+    const today = getTodayCount();
+    const goal = Math.max(1, Number(state.prefs.dailyGoal) || 20);
+    return {
+      today,
+      goal,
+      pct: Math.min(100, Math.round((today / goal) * 100))
+    };
   }
 
   // SM-2 Calculation (rating: 1=Again, 2=Hard, 3=Good, 4=Easy)
@@ -329,7 +357,12 @@
     state = {
       ...def,
       ...incoming,
-      stats: { ...def.stats, ...(incoming.stats || {}), days: { ...((incoming.stats && incoming.stats.days) || {}) } },
+      stats: {
+        ...def.stats,
+        ...(incoming.stats || {}),
+        days: { ...((incoming.stats && incoming.stats.days) || {}) },
+        bestCombo: Number((incoming.stats && incoming.stats.bestCombo) || 0)
+      },
       prefs: { ...def.prefs, ...(incoming.prefs || {}) },
       gist: keepGist
     };
@@ -393,6 +426,8 @@
     recordActivity,
     getTodayCount,
     getStreak,
+    updateBestCombo,
+    getDailyGoalProgress,
     addCustomCards,
     updateCard,
     deleteCard,

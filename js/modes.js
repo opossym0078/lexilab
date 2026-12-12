@@ -1,4 +1,4 @@
-// LexiLab: All 5 Training Modes
+// LexiLab: All 6 Training Modes (Quick Sprint + 5 Core Modes)
 (function () {
   const esc = (s) => String(s || '')
     .replace(/&/g, '&amp;')
@@ -65,6 +65,30 @@
     return d ? d.short : deckId;
   }
 
+  function isModalOpen() {
+    const mb = document.getElementById('modalBackdrop');
+    return Boolean(mb && !mb.classList.contains('hidden'));
+  }
+
+  function shouldIgnoreKey(e) {
+    if (isModalOpen()) return true;
+    if (e.ctrlKey || e.metaKey || e.altKey) return true;
+    if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return true;
+    return false;
+  }
+
+  function syncChrome(opts) {
+    if (window.App && typeof window.App.updateStudyChrome === 'function') {
+      window.App.updateStudyChrome(opts);
+    }
+  }
+
+  function playFx(kind) {
+    if (window.Fx && typeof window.Fx[kind] === 'function') {
+      window.Fx[kind]();
+    }
+  }
+
   // Cleanup hook when leaving a view (stops audio player & timers)
   let activeCleanup = null;
   function setCleanup(fn) {
@@ -74,8 +98,296 @@
     activeCleanup = fn;
   }
 
+  function pickDirection(prefDir) {
+    if (prefDir === 'mixed') return Math.random() < 0.5 ? 'en-ru' : 'ru-en';
+    return prefDir || 'en-ru';
+  }
+
+  function buildTranslationOptions(card, allCards, dir) {
+    const isEnPrompt = dir === 'en-ru';
+    const answerVal = isEnPrompt ? card.ru : card.en;
+    const seen = new Set([answerVal.trim().toLowerCase()]);
+    const sameDeck = allCards.filter((c) => c.id !== card.id && c.deck === card.deck);
+    const samePos = sameDeck.filter((c) => c.pos === card.pos);
+    const pool = shuffle(samePos.length >= 4 ? samePos : (sameDeck.length >= 4 ? sameDeck : allCards.filter((c) => c.id !== card.id)));
+    const distractors = [];
+    for (const c of pool) {
+      const val = isEnPrompt ? c.ru : c.en;
+      const norm = (val || '').trim().toLowerCase();
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        distractors.push(val);
+        if (distractors.length === 3) break;
+      }
+    }
+    if (distractors.length < 3) {
+      for (const c of shuffle(allCards.filter((x) => x.id !== card.id))) {
+        const val = isEnPrompt ? c.ru : c.en;
+        const norm = (val || '').trim().toLowerCase();
+        if (norm && !seen.has(norm)) {
+          seen.add(norm);
+          distractors.push(val);
+          if (distractors.length === 3) break;
+        }
+      }
+    }
+    return shuffle([answerVal, ...distractors]);
+  }
+
+  const SPEAKER_SVG = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
+
   // =========================================================================
-  // MODE 1: FLASHCARDS (SRS)
+  // NEW MODE: QUICK SPRINT (FREERICE x VOCABULARY.COM FLOW)
+  // =========================================================================
+  const spqState = {
+    deckKey: '',
+    queue: [],
+    idx: 0,
+    score: 0,
+    answeredCount: 0,
+    combo: 0,
+    answered: false,
+    isCorrect: false,
+    picked: '',
+    options: [],
+    resolvedDir: 'en-ru',
+    autoTimer: null
+  };
+
+  function clearSprintTimer() {
+    if (spqState.autoTimer) {
+      clearTimeout(spqState.autoTimer);
+      spqState.autoTimer = null;
+    }
+  }
+
+  function buildSprintQueue(deckId) {
+    const cards = Store.getCardsByDeck(deckId);
+    const srs = Store.getState().srs;
+    const now = Date.now();
+    const due = shuffle(cards.filter((c) => srs[c.id] && srs[c.id].due <= now));
+    const fresh = shuffle(cards.filter((c) => !srs[c.id]));
+    const rest = shuffle(cards.filter((c) => srs[c.id] && srs[c.id].due > now));
+    return [...due, ...fresh, ...rest];
+  }
+
+  function renderSprint(root, deckId, forceReset = false) {
+    setCleanup(() => {
+      clearSprintTimer();
+      Speech.stop();
+      window.onkeydown = null;
+    });
+
+    const prefs = Store.getState().prefs;
+    if (forceReset || spqState.deckKey !== deckId || spqState.queue.length === 0) {
+      clearSprintTimer();
+      spqState.deckKey = deckId;
+      spqState.queue = buildSprintQueue(deckId);
+      spqState.idx = 0;
+      spqState.score = 0;
+      spqState.answeredCount = 0;
+      spqState.combo = 0;
+      spqState.answered = false;
+      spqState.isCorrect = false;
+      spqState.picked = '';
+      spqState.resolvedDir = pickDirection(prefs.sprintDir);
+      spqState.options = spqState.queue[0]
+        ? buildTranslationOptions(spqState.queue[0], Store.getAllCards(), spqState.resolvedDir)
+        : [];
+    }
+
+    const total = spqState.queue.length;
+    const card = spqState.queue[spqState.idx];
+
+    const settingsHtml = `
+      <div class="pop-row">
+        <span class="pop-label">Направление</span>
+        <div class="segmented" id="spqDirSeg">
+          <button class="seg-btn ${prefs.sprintDir === 'en-ru' ? 'active' : ''}" data-sdir="en-ru">EN → RU</button>
+          <button class="seg-btn ${prefs.sprintDir === 'ru-en' ? 'active' : ''}" data-sdir="ru-en">RU → EN</button>
+          <button class="seg-btn ${prefs.sprintDir === 'mixed' ? 'active' : ''}" data-sdir="mixed">Микс</button>
+        </div>
+      </div>
+      <label class="pop-switch">
+        <span>Автопереход при верном ответе</span>
+        <input type="checkbox" id="spqAutoNextToggle" ${prefs.sprintAutoNext !== false ? 'checked' : ''} />
+      </label>
+    `;
+
+    const bindSettings = (popEl) => {
+      popEl.querySelectorAll('#spqDirSeg .seg-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          Store.setPref('sprintDir', b.dataset.sdir);
+          if (!spqState.answered && card) {
+            spqState.resolvedDir = pickDirection(b.dataset.sdir);
+            spqState.options = buildTranslationOptions(card, Store.getAllCards(), spqState.resolvedDir);
+          }
+          renderSprint(root, deckId, false);
+        });
+      });
+      popEl.querySelector('#spqAutoNextToggle')?.addEventListener('change', (e) => {
+        Store.setPref('sprintAutoNext', e.target.checked);
+      });
+    };
+
+    const pct = total ? Math.round((spqState.idx / total) * 100) : 0;
+    const isCombo = spqState.combo >= 2;
+    syncChrome({
+      progressPct: card ? pct : 100,
+      metaText: isCombo ? `🔥 ×${spqState.combo}` : `${Math.min(spqState.idx + 1, Math.max(1, total))} / ${total}`,
+      isCombo,
+      settingsHtml,
+      bindSettings
+    });
+
+    if (!card) {
+      const accuracy = spqState.answeredCount ? Math.round((spqState.score / spqState.answeredCount) * 100) : 100;
+      root.innerHTML = `
+        <div class="quiz-card" style="text-align:center; padding:38px 22px;">
+          <span class="badge success" style="margin-bottom:10px;">Раунд пройден</span>
+          <h2 style="margin:0 0 8px;">Быстрый спринт завершён!</h2>
+          <p style="color:var(--text-muted); margin:0 0 20px;">
+            Точность: <strong>${spqState.score} из ${spqState.answeredCount}</strong> (${accuracy}%) · Лучшая серия в системе: <strong>${Store.getState().stats.bestCombo || 0}</strong>
+          </p>
+          <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
+            <button class="btn primary" id="spqRestart">Новый спринт</button>
+            <button class="btn tinted" id="spqToCards">Карточки SRS</button>
+          </div>
+        </div>
+      `;
+      root.querySelector('#spqRestart')?.addEventListener('click', () => renderSprint(root, deckId, true));
+      root.querySelector('#spqToCards')?.addEventListener('click', () => App.navigate('flashcards', { deck: deckId }));
+      return;
+    }
+
+    const dir = spqState.resolvedDir;
+    const expectedAnswer = dir === 'en-ru' ? card.ru : card.en;
+
+    root.innerHTML = `
+      <div class="quiz-card">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+            <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
+            <span class="badge">${esc(card.section)}</span>
+          </div>
+          <span class="badge ${isCombo ? 'amber' : ''}">${isCombo ? `🔥 Серия ×${spqState.combo}` : `Верно: ${spqState.score}`}</span>
+        </div>
+
+        <div class="sprint-prompt">
+          ${dir === 'en-ru' ? `
+            <h2 class="fc-word">${esc(card.en)}</h2>
+            ${card.ipa ? `<div class="fc-ipa">${esc(card.ipa)}</div>` : ''}
+            <div class="fc-audio-row">
+              <button class="btn sm subtle" id="spqSpeak">${SPEAKER_SVG} Озвучить</button>
+            </div>
+          ` : `
+            <div style="font-size:12.5px; color:var(--text-soft); margin-bottom:6px;">Выбери точный английский перевод:</div>
+            <h2 class="fc-word" style="font-size:clamp(21px, 3.2vw, 27px);">${esc(card.ru)}</h2>
+          `}
+        </div>
+
+        <div class="options-grid">
+          ${spqState.options.map((opt, i) => {
+            let cls = 'opt-btn';
+            if (spqState.answered) {
+              if (opt === expectedAnswer) cls += ' correct';
+              else if (opt === spqState.picked) cls += ' wrong';
+            }
+            return `<button class="${cls}" data-spqopt="${esc(opt)}" ${spqState.answered ? 'disabled' : ''}>
+              <span class="opt-key">${i + 1}</span>
+              <span class="opt-text">${esc(opt)}</span>
+            </button>`;
+          }).join('')}
+        </div>
+
+        ${spqState.answered ? `
+          <div class="feedback-banner ${spqState.isCorrect ? 'ok' : 'bad'}">
+            <strong>${spqState.isCorrect ? (spqState.combo >= 3 ? `Верно! Серия ×${spqState.combo}` : 'Верно!') : `Запомни: ${esc(expectedAnswer)}`}</strong>
+            <div style="margin-top:4px; color:var(--text);">
+              <strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
+            </div>
+            ${card.example ? `<div style="margin-top:6px; color:var(--text-muted); font-size:13px;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
+            ${card.note ? `<div style="margin-top:5px; color:var(--amber); font-size:12.5px;">${esc(card.note)}</div>` : ''}
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:8px; flex-wrap:wrap;">
+            <button class="btn sm subtle" id="spqSpeakFull">${SPEAKER_SVG} Озвучить</button>
+            <button class="btn primary" id="spqNextBtn">Дальше →</button>
+          </div>
+        ` : ''}
+      </div>
+      <div class="kbd-hint">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> дальше</div>
+    `;
+
+    const nextQ = () => {
+      clearSprintTimer();
+      spqState.idx += 1;
+      spqState.answered = false;
+      spqState.isCorrect = false;
+      spqState.picked = '';
+      const nc = spqState.queue[spqState.idx];
+      spqState.resolvedDir = pickDirection(Store.getState().prefs.sprintDir);
+      spqState.options = nc ? buildTranslationOptions(nc, Store.getAllCards(), spqState.resolvedDir) : [];
+      renderSprint(root, deckId, false);
+    };
+
+    const pickAnswer = (opt) => {
+      if (spqState.answered) return;
+      clearSprintTimer();
+      spqState.picked = opt;
+      spqState.isCorrect = opt === expectedAnswer;
+      spqState.answered = true;
+      spqState.answeredCount += 1;
+
+      if (spqState.isCorrect) {
+        spqState.score += 1;
+        spqState.combo += 1;
+        Store.updateBestCombo(spqState.combo);
+        Store.recordActivity(true);
+        if (spqState.combo > 0 && spqState.combo % 5 === 0) {
+          playFx('milestone');
+          App.toast(`Отличная серия: ×${spqState.combo}!`);
+        } else {
+          playFx('ok');
+        }
+        renderSprint(root, deckId, false);
+        if (Store.getState().prefs.sprintAutoNext !== false) {
+          spqState.autoTimer = setTimeout(nextQ, 850);
+        }
+      } else {
+        spqState.combo = 0;
+        playFx('bad');
+        Store.rateCard(card.id, 1);
+        renderSprint(root, deckId, false);
+      }
+    };
+
+    root.querySelector('#spqSpeak')?.addEventListener('click', () => Speech.speak(card.en));
+    root.querySelector('#spqSpeakFull')?.addEventListener('click', () => Speech.speak(card.example || card.en, { raw: Boolean(card.example) }));
+    root.querySelector('#spqNextBtn')?.addEventListener('click', nextQ);
+
+    root.querySelectorAll('[data-spqopt]').forEach((b) => {
+      b.addEventListener('click', () => pickAnswer(b.dataset.spqopt));
+    });
+
+    window.onkeydown = (e) => {
+      if (shouldIgnoreKey(e)) return;
+      if (!spqState.answered && ['1', '2', '3', '4'].includes(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (spqState.options[idx] !== undefined) {
+          e.preventDefault();
+          pickAnswer(spqState.options[idx]);
+        }
+      } else if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') {
+        Speech.speak(card.en);
+      } else if (spqState.answered && (e.key === 'Enter' || e.code === 'Space')) {
+        e.preventDefault();
+        nextQ();
+      }
+    };
+  }
+
+  // =========================================================================
+  // MODE 1: FLASHCARDS (QUIZLET 3D FLIP + TOUCH SWIPE + SM-2)
   // =========================================================================
   const fcState = {
     scope: 'queue', // 'queue' | 'all' | 'hard'
@@ -101,17 +413,11 @@
     if (scope === 'all') {
       return shuffle(cards);
     }
-    // Smart daily queue: due first (oldest due first), then up to 15 new cards
     const due = cards
       .filter((c) => srs[c.id] && srs[c.id].due <= now)
       .sort((a, b) => srs[a.id].due - srs[b.id].due);
     const fresh = shuffle(cards.filter((c) => !srs[c.id])).slice(0, 15);
     return [...due, ...fresh];
-  }
-
-  function pickDirection(prefDir) {
-    if (prefDir === 'mixed') return Math.random() < 0.5 ? 'en-ru' : 'ru-en';
-    return prefDir;
   }
 
   function renderFlashcards(root, deckId, forceReset = false) {
@@ -136,42 +442,78 @@
     const total = fcState.queue.length;
     const card = fcState.queue[fcState.idx];
 
-    const toolbarHtml = `
-      <div class="study-toolbar">
-        <div class="segmented" id="fcScopeSeg">
+    const settingsHtml = `
+      <div class="pop-row">
+        <span class="pop-label">Выборка карточек</span>
+        <div class="segmented" id="fcScopeSegPop">
           <button class="seg-btn ${fcState.scope === 'queue' ? 'active' : ''}" data-scope="queue">На сегодня</button>
           <button class="seg-btn ${fcState.scope === 'all' ? 'active' : ''}" data-scope="all">Вся колода</button>
           <button class="seg-btn ${fcState.scope === 'hard' ? 'active' : ''}" data-scope="hard">Сложные</button>
         </div>
-        <div class="segmented" id="fcDirSeg">
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Направление</span>
+        <div class="segmented" id="fcDirSegPop">
           <button class="seg-btn ${prefs.fcDirection === 'en-ru' ? 'active' : ''}" data-dir="en-ru">EN → RU</button>
           <button class="seg-btn ${prefs.fcDirection === 'ru-en' ? 'active' : ''}" data-dir="ru-en">RU → EN</button>
           <button class="seg-btn ${prefs.fcDirection === 'mixed' ? 'active' : ''}" data-dir="mixed">Микс</button>
         </div>
       </div>
+      <label class="pop-switch">
+        <span>Ввод с клавиатуры (RU→EN)</span>
+        <input type="checkbox" id="fcTypingTogglePop" ${prefs.fcTyping ? 'checked' : ''} />
+      </label>
     `;
+
+    const bindSettings = (popEl) => {
+      popEl.querySelectorAll('#fcScopeSegPop .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          fcState.scope = btn.dataset.scope;
+          renderFlashcards(root, deckId, true);
+        });
+      });
+      popEl.querySelectorAll('#fcDirSegPop .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          Store.setPref('fcDirection', btn.dataset.dir);
+          fcState.resolvedDir = pickDirection(btn.dataset.dir);
+          fcState.flipped = false;
+          renderFlashcards(root, deckId, false);
+        });
+      });
+      popEl.querySelector('#fcTypingTogglePop')?.addEventListener('change', (e) => {
+        Store.setPref('fcTyping', e.target.checked);
+        renderFlashcards(root, deckId, false);
+      });
+    };
+
+    const progressPct = total ? Math.round((fcState.idx / total) * 100) : 100;
+    syncChrome({
+      progressPct: card ? progressPct : 100,
+      metaText: card ? `${fcState.idx + 1} / ${total}` : `Готово · ${fcState.doneCount}`,
+      isCombo: false,
+      settingsHtml,
+      bindSettings
+    });
 
     if (!card) {
       root.innerHTML = `
-        <div class="page-head">
-          <div><h1>1. Карточки SRS</h1><p>Интервальное повторение по алгоритму SM-2</p></div>
-        </div>
-        ${toolbarHtml}
-        <div class="card" style="text-align:center; padding: 38px 20px;">
+        <div class="quiz-card" style="text-align:center; padding: 40px 22px;">
+          <span class="badge success" style="margin-bottom:10px;">Отличный темп</span>
           <h2 style="margin:0 0 8px;">Очередь на сегодня закрыта!</h2>
-          <p style="color:var(--text-muted); margin:0 0 20px;">Отличная работа. Пройдено за сессию: <strong>${fcState.doneCount}</strong>.</p>
+          <p style="color:var(--text-muted); margin:0 0 22px;">Пройдено за сессию: <strong>${fcState.doneCount}</strong> карточек.</p>
           <div style="display:flex; gap:10px; justify-content:center; flex-wrap:wrap;">
             <button class="btn primary" id="fcContinueAll">Крутить всю колоду</button>
-            <button class="btn" id="fcGoCloze">Перейти к пропускам</button>
+            <button class="btn tinted" id="fcGoSprint">⚡ Быстрый спринт</button>
+            <button class="btn subtle" id="fcGoCloze">Пропуски</button>
           </div>
         </div>
       `;
-      bindFcToolbar(root, deckId);
       root.querySelector('#fcContinueAll')?.addEventListener('click', () => {
         fcState.scope = 'all';
         renderFlashcards(root, deckId, true);
       });
-      root.querySelector('#fcGoCloze')?.addEventListener('click', () => App.navigate('cloze'));
+      root.querySelector('#fcGoSprint')?.addEventListener('click', () => App.navigate('sprint', { deck: deckId }));
+      root.querySelector('#fcGoCloze')?.addEventListener('click', () => App.navigate('cloze', { deck: deckId }));
       return;
     }
 
@@ -180,145 +522,139 @@
     const status = Store.getCardStatus(card.id);
     const statusLabels = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено' };
     const statusClass = { new: '', learning: 'primary', hard: 'danger', mastered: 'success' }[status];
-    const progressPct = Math.round(((fcState.idx) / Math.max(1, total)) * 100);
+    const scopeLabel = { queue: 'На сегодня', all: 'Вся колода', hard: 'Сложные' }[fcState.scope];
+    const dirLabel = { 'en-ru': 'EN → RU', 'ru-en': 'RU → EN', mixed: 'Микс' }[prefs.fcDirection];
 
     root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>1. Карточки SRS</h1>
-          <p>Карточка ${fcState.idx + 1} из ${total} · Пройдено: ${fcState.doneCount}</p>
+      <div class="study-inline-bar">
+        <div class="segmented" id="fcScopeQuick">
+          <button class="seg-btn ${fcState.scope === 'queue' ? 'active' : ''}" data-scope="queue">На сегодня</button>
+          <button class="seg-btn ${fcState.scope === 'all' ? 'active' : ''}" data-scope="all">Вся колода</button>
+          <button class="seg-btn ${fcState.scope === 'hard' ? 'active' : ''}" data-scope="hard">Сложные</button>
         </div>
-        <label style="display:inline-flex; align-items:center; gap:7px; font-size:13px; color:var(--text-muted); cursor:pointer;">
-          <input type="checkbox" id="fcTypingToggle" ${prefs.fcTyping ? 'checked' : ''} />
-          Ввод с клавиатуры (RU→EN)
-        </label>
+        <button class="pill-btn" id="fcQuickDir" title="Переключить направление">${dirLabel}</button>
       </div>
-      ${toolbarHtml}
-      <div class="progress-bar" style="margin-bottom:16px;"><div class="progress-fill" style="width:${progressPct}%"></div></div>
 
-      <div class="flashcard-wrap">
-        <div class="flashcard">
-          <div class="fc-top">
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-              <span class="badge">${esc(card.section)}</span>
-              ${card.fix ? '<span class="badge amber">Есть поправка</span>' : ''}
-            </div>
-            <span class="badge ${statusClass}">${statusLabels[status]}</span>
-          </div>
-
-          <div class="fc-center">
-            ${dir === 'en-ru' ? `
-              <h2 class="fc-word">${esc(card.en)}</h2>
-              ${card.ipa ? `<div class="fc-ipa">${esc(card.ipa)}</div>` : ''}
-              <div class="fc-audio-row">
-                <button class="btn sm subtle" id="fcSpeakWord">
-                  <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
-                  Озвучить
-                </button>
+      <div class="fc-scene card-enter" id="fcScene">
+        <div class="fc-card-3d ${fcState.flipped ? 'is-flipped' : ''}" id="fcCard3d">
+          <!-- FRONT FACE -->
+          <div class="fc-face fc-front">
+            <div class="fc-top">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
+                <span class="badge">${esc(card.section)}</span>
+                ${card.fix ? '<span class="badge amber">Поправка</span>' : ''}
               </div>
-            ` : `
-              <div style="font-size:12.5px; color:var(--text-soft); margin-bottom:8px;">Вспомни английский эквивалент:</div>
-              <h2 class="fc-word" style="font-family:var(--font-sans); font-size:clamp(20px,3.2vw,26px);">${esc(card.ru)}</h2>
-              ${prefs.fcTyping && !fcState.flipped ? `
-                <div class="input-row" style="max-width:420px; margin:16px auto 0;">
-                  <input class="text-input" id="fcTypeInput" placeholder="Введи слово по-английски..." value="${esc(fcState.typedVal)}" autocomplete="off" />
-                  <button class="btn primary" id="fcCheckType">Проверить</button>
+              <span class="badge ${statusClass}">${statusLabels[status]}</span>
+            </div>
+
+            <div class="fc-center">
+              ${dir === 'en-ru' ? `
+                <h2 class="fc-word">${esc(card.en)}</h2>
+                ${card.ipa ? `<div class="fc-ipa">${esc(card.ipa)}</div>` : ''}
+                <div class="fc-audio-row">
+                  <button class="btn sm subtle" id="fcSpeakFront">${SPEAKER_SVG} Озвучить</button>
                 </div>
-              ` : ''}
-            `}
+              ` : `
+                <div style="font-size:12.5px; color:var(--text-soft); margin-bottom:8px;">Вспомни английский эквивалент:</div>
+                <h2 class="fc-word" style="font-size:clamp(22px,3.4vw,28px);">${esc(card.ru)}</h2>
+                ${prefs.fcTyping ? `
+                  <div class="input-row" style="max-width:420px; margin:16px auto 0;" id="fcTypeWrap">
+                    <input class="text-input" id="fcTypeInput" placeholder="Введи по-английски..." value="${esc(fcState.typedVal)}" autocomplete="off" />
+                    <button class="btn primary" id="fcCheckType">Проверить</button>
+                  </div>
+                ` : ''}
+              `}
+            </div>
+
+            <div class="fc-flip-cue">Нажми на карточку или <kbd>Space</kbd>, чтобы перевернуть · ${scopeLabel}</div>
           </div>
 
-          ${!fcState.flipped ? `
-            <div style="text-align:center;">
-              <button class="btn primary lg" id="fcFlipBtn" style="width:100%; max-width:340px;">Показать ответ</button>
+          <!-- BACK FACE -->
+          <div class="fc-face fc-back">
+            <div class="fc-top">
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
+                <span class="badge">${esc(card.section)}</span>
+              </div>
+              <span class="badge ${statusClass}">${statusLabels[status]}</span>
             </div>
-          ` : `
-            <div class="fc-answer">
-              <div class="fc-divider"></div>
-              ${dir === 'en-ru' ? `
-                <p class="fc-ru">${esc(card.ru)}</p>
-              ` : `
-                <div style="text-align:center; margin-bottom:12px;">
-                  <div style="font-family:var(--font-serif); font-size:24px; font-weight:700; color:var(--primary);">${esc(card.en)}</div>
-                  ${card.ipa ? `<div class="fc-ipa">${esc(card.ipa)}</div>` : ''}
+
+            <div style="padding:12px 0;">
+              <div style="text-align:center;">
+                <div style="font-family:var(--font-display); font-size:clamp(22px,3.6vw,28px); font-weight:800;">${esc(card.en)}</div>
+                ${card.ipa ? `<div class="fc-ipa" style="margin-top:4px;">${esc(card.ipa)}</div>` : ''}
+                <div id="fcTypeBadgeWrap">
                   ${fcState.typedResult !== null ? `
-                    <div style="margin-top:6px;">
+                    <div style="margin-top:8px;">
                       <span class="badge ${fcState.typedResult ? 'success' : 'danger'}">
                         ${fcState.typedResult ? 'Точное попадание!' : `Твой ввод: «${esc(fcState.typedVal)}»`}
                       </span>
                     </div>
                   ` : ''}
-                  <div class="fc-audio-row">
-                    <button class="btn sm subtle" id="fcSpeakWord">
-                      <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-                      Озвучить слово
-                    </button>
-                  </div>
                 </div>
-              `}
+                <p class="fc-ru">${esc(card.ru)}</p>
+                <div class="fc-audio-row" style="margin-top:0; margin-bottom:14px;">
+                  <button class="btn sm subtle" id="fcSpeakBack">${SPEAKER_SVG} Слово</button>
+                  ${card.example ? `<button class="btn sm subtle" id="fcSpeakEx">${SPEAKER_SVG} Пример</button>` : ''}
+                </div>
+              </div>
 
               ${card.example ? `
                 <div class="example-box">
                   <span>${highlightInSentence(card.example, card.cloze || card.en)}</span>
-                  <button class="icon-btn sm" id="fcSpeakEx" title="Озвучить пример">
-                    <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-                  </button>
                 </div>
               ` : ''}
 
               ${card.note ? `<div class="note-box">${esc(card.note)}</div>` : ''}
-
-              <div class="srs-grid">
-                <button class="srs-btn again" data-rate="1"><strong>1 · Снова</strong><small>${intervals[1]}</small></button>
-                <button class="srs-btn hard" data-rate="2"><strong>2 · Трудно</strong><small>${intervals[2]}</small></button>
-                <button class="srs-btn good" data-rate="3"><strong>3 · Хорошо</strong><small>${intervals[3]}</small></button>
-                <button class="srs-btn easy" data-rate="4"><strong>4 · Легко</strong><small>${intervals[4]}</small></button>
-              </div>
             </div>
-          `}
+
+            <div class="fc-flip-cue">Оцени знание ниже (или нажми на карточку, чтобы вернуться)</div>
+          </div>
         </div>
-        <div class="kbd-hint">Клавиши: <kbd>Space</kbd> перевернуть · <kbd>A</kbd> озвучить · <kbd>1</kbd>–<kbd>4</kbd> оценка</div>
       </div>
+
+      <div class="srs-bar ${fcState.flipped ? 'revealed' : ''}" id="fcSrsBar">
+        <div class="srs-grid">
+          <button class="srs-btn again" data-rate="1"><strong>Снова</strong><small>${intervals[1]}</small></button>
+          <button class="srs-btn hard" data-rate="2"><strong>Трудно</strong><small>${intervals[2]}</small></button>
+          <button class="srs-btn good" data-rate="3"><strong>Хорошо</strong><small>${intervals[3]}</small></button>
+          <button class="srs-btn easy" data-rate="4"><strong>Легко</strong><small>${intervals[4]}</small></button>
+        </div>
+        <div class="swipe-hint">Свайп после переворота: влево — «Снова», вправо — «Хорошо»</div>
+      </div>
+
+      <div class="kbd-hint">Клавиши: <kbd>Space</kbd> перевернуть · <kbd>A</kbd> озвучить · <kbd>1</kbd>–<kbd>4</kbd> оценка</div>
     `;
 
-    bindFcToolbar(root, deckId);
+    const card3d = root.querySelector('#fcCard3d');
+    const srsBar = root.querySelector('#fcSrsBar');
+    const scene = root.querySelector('#fcScene');
 
-    root.querySelector('#fcTypingToggle')?.addEventListener('change', (e) => {
-      Store.setPref('fcTyping', e.target.checked);
-      renderFlashcards(root, deckId, false);
-    });
-
-    root.querySelector('#fcSpeakWord')?.addEventListener('click', () => Speech.speak(card.en));
-    root.querySelector('#fcSpeakEx')?.addEventListener('click', () => Speech.speak(card.example, { raw: true }));
-
-    const doFlip = () => {
-      fcState.flipped = true;
-      renderFlashcards(root, deckId, false);
-      if (dir === 'ru-en') Speech.speak(card.en);
+    const updateTypeBadge = () => {
+      const wrap = root.querySelector('#fcTypeBadgeWrap');
+      if (!wrap) return;
+      if (fcState.typedResult === null) { wrap.innerHTML = ''; return; }
+      wrap.innerHTML = `<div style="margin-top:8px;"><span class="badge ${fcState.typedResult ? 'success' : 'danger'}">${fcState.typedResult ? 'Точное попадание!' : `Твой ввод: «${esc(fcState.typedVal)}»`}</span></div>`;
     };
 
-    root.querySelector('#fcFlipBtn')?.addEventListener('click', doFlip);
-
-    const typeInput = root.querySelector('#fcTypeInput');
-    if (typeInput) {
-      typeInput.focus();
-      const checkTyped = () => {
-        fcState.typedVal = typeInput.value;
-        fcState.typedResult = matchAnswer(typeInput.value, card.cloze, card.en);
-        doFlip();
-      };
-      root.querySelector('#fcCheckType')?.addEventListener('click', checkTyped);
-      typeInput.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); checkTyped(); }
-      });
-    }
+    const doFlip = (forceVal = null) => {
+      const next = forceVal === null ? !fcState.flipped : Boolean(forceVal);
+      if (next === fcState.flipped) return;
+      fcState.flipped = next;
+      card3d?.classList.toggle('is-flipped', fcState.flipped);
+      srsBar?.classList.toggle('revealed', fcState.flipped);
+      playFx('flip');
+      if (fcState.flipped && dir === 'ru-en') {
+        Speech.speak(card.en);
+      }
+    };
 
     const doRate = (rating) => {
       Store.rateCard(card.id, rating);
+      playFx(rating === 1 ? 'bad' : 'ok');
       fcState.doneCount += 1;
       if (rating === 1) {
-        // Re-insert card 3 positions ahead in current session
         const insertAt = Math.min(fcState.queue.length, fcState.idx + 4);
         fcState.queue.splice(insertAt, 0, card);
       }
@@ -330,42 +666,101 @@
       renderFlashcards(root, deckId, false);
     };
 
-    root.querySelectorAll('[data-rate]').forEach((btn) => {
-      btn.addEventListener('click', () => doRate(Number(btn.dataset.rate)));
-    });
-
-    window.onkeydown = (e) => {
-      if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (!fcState.flipped) doFlip();
-      } else if (e.key.toLowerCase() === 'a') {
-        Speech.speak(card.en);
-      } else if (fcState.flipped && ['1', '2', '3', '4'].includes(e.key)) {
-        doRate(Number(e.key));
-      }
-    };
-  }
-
-  function bindFcToolbar(root, deckId) {
-    root.querySelectorAll('#fcScopeSeg .seg-btn').forEach((btn) => {
+    // Quick inline toolbar bindings
+    root.querySelectorAll('#fcScopeQuick .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         fcState.scope = btn.dataset.scope;
         renderFlashcards(root, deckId, true);
       });
     });
-    root.querySelectorAll('#fcDirSeg .seg-btn').forEach((btn) => {
+    root.querySelector('#fcQuickDir')?.addEventListener('click', () => {
+      const order = ['en-ru', 'ru-en', 'mixed'];
+      const cur = Store.getState().prefs.fcDirection || 'en-ru';
+      const nextDir = order[(order.indexOf(cur) + 1) % order.length];
+      Store.setPref('fcDirection', nextDir);
+      fcState.resolvedDir = pickDirection(nextDir);
+      fcState.flipped = false;
+      renderFlashcards(root, deckId, false);
+    });
+
+    // Stop propagation on interactive controls inside the 3D card
+    root.querySelector('#fcSpeakFront')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en); });
+    root.querySelector('#fcSpeakBack')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en); });
+    root.querySelector('#fcSpeakEx')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.example, { raw: true }); });
+    root.querySelector('#fcTypeWrap')?.addEventListener('click', (e) => e.stopPropagation());
+
+    const typeInput = root.querySelector('#fcTypeInput');
+    if (typeInput) {
+      if (!fcState.flipped) typeInput.focus();
+      const checkTyped = () => {
+        fcState.typedVal = typeInput.value;
+        fcState.typedResult = matchAnswer(typeInput.value, card.cloze, card.en);
+        updateTypeBadge();
+        doFlip(true);
+      };
+      root.querySelector('#fcCheckType')?.addEventListener('click', (e) => { e.stopPropagation(); checkTyped(); });
+      typeInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); checkTyped(); }
+      });
+    }
+
+    card3d?.addEventListener('click', () => doFlip());
+
+    // Touch swipe on flipped card
+    if (scene) {
+      let startX = 0, startY = 0, dragging = false;
+      scene.addEventListener('touchstart', (e) => {
+        if (!fcState.flipped || e.touches.length !== 1) return;
+        startX = e.touches[0].clientX;
+        startY = e.touches[0].clientY;
+        dragging = true;
+        scene.style.transition = 'none';
+      }, { passive: true });
+      scene.addEventListener('touchmove', (e) => {
+        if (!dragging || !fcState.flipped) return;
+        const dx = e.touches[0].clientX - startX;
+        const dy = e.touches[0].clientY - startY;
+        if (Math.abs(dx) > Math.abs(dy) * 1.25 && Math.abs(dx) > 10) {
+          scene.style.transform = `translateX(${dx * 0.45}px) rotate(${dx * 0.025}deg)`;
+        }
+      }, { passive: true });
+      scene.addEventListener('touchend', (e) => {
+        if (!dragging) return;
+        dragging = false;
+        const dx = (e.changedTouches[0] ? e.changedTouches[0].clientX : startX) - startX;
+        const dy = (e.changedTouches[0] ? e.changedTouches[0].clientY : startY) - startY;
+        scene.style.transition = 'transform 0.16s ease, opacity 0.16s ease';
+        if (fcState.flipped && Math.abs(dx) > 75 && Math.abs(dx) > Math.abs(dy) * 1.35) {
+          doRate(dx > 0 ? 3 : 1);
+        } else {
+          scene.style.transform = '';
+        }
+      }, { passive: true });
+    }
+
+    root.querySelectorAll('[data-rate]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        Store.setPref('fcDirection', btn.dataset.dir);
-        fcState.resolvedDir = pickDirection(btn.dataset.dir);
-        fcState.flipped = false;
-        renderFlashcards(root, deckId, false);
+        if (!fcState.flipped) return;
+        doRate(Number(btn.dataset.rate));
       });
     });
+
+    window.onkeydown = (e) => {
+      if (shouldIgnoreKey(e)) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        doFlip();
+      } else if (e.key.toLowerCase() === 'a') {
+        Speech.speak(card.en);
+      } else if (fcState.flipped && ['1', '2', '3', '4'].includes(e.key)) {
+        e.preventDefault();
+        doRate(Number(e.key));
+      }
+    };
   }
 
   // =========================================================================
-  // MODE 2: CLOZE (USE OF ENGLISH)
+  // MODE 2: CLOZE (CONTEXT USE OF ENGLISH)
   // =========================================================================
   const clState = {
     deckKey: '',
@@ -428,14 +823,40 @@
       clState.options = clState.queue[0] ? buildClozeOptions(clState.queue[0], Store.getAllCards()) : [];
     }
 
+    const settingsHtml = `
+      <div class="pop-row">
+        <span class="pop-label">Формат ответа</span>
+        <div class="segmented" id="clModeSegPop">
+          <button class="seg-btn ${mode === 'choice' ? 'active' : ''}" data-cm="choice">4 варианта</button>
+          <button class="seg-btn ${mode === 'type' ? 'active' : ''}" data-cm="type">Ввод с клавиатуры</button>
+        </div>
+      </div>
+    `;
+    const bindSettings = (popEl) => {
+      popEl.querySelectorAll('#clModeSegPop .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          Store.setPref('clozeMode', btn.dataset.cm);
+          renderCloze(root, deckId, false);
+        });
+      });
+    };
+
     const card = clState.queue[clState.idx];
+    const total = clState.queue.length;
+    syncChrome({
+      progressPct: card && total ? Math.round((clState.idx / total) * 100) : 100,
+      metaText: card ? `${clState.idx + 1} / ${total} · ✓ ${clState.score}` : `Итог: ${clState.score}`,
+      isCombo: false,
+      settingsHtml,
+      bindSettings
+    });
+
     if (!card) {
       root.innerHTML = `
-        <div class="page-head"><div><h1>2. Пропуски в контексте</h1><p>Режим Use of English по твоим примерам</p></div></div>
-        <div class="card" style="text-align:center; padding:34px 20px;">
-          <h2 style="margin:0 0 8px;">${clState.queue.length ? 'Раунд завершён!' : 'Нет примеров с пропусками в этой выборке'}</h2>
-          ${clState.queue.length ? `<p style="color:var(--text-muted);">Точность: <strong>${clState.score} из ${clState.queue.length}</strong></p>` : ''}
-          <button class="btn primary" id="clRestart" style="margin-top:12px;">Новый раунд</button>
+        <div class="quiz-card" style="text-align:center; padding:38px 22px;">
+          <h2 style="margin:0 0 8px;">${total ? 'Раунд завершён!' : 'Нет примеров с пропусками в этой выборке'}</h2>
+          ${total ? `<p style="color:var(--text-muted); margin:0 0 18px;">Точность: <strong>${clState.score} из ${total}</strong></p>` : ''}
+          <button class="btn primary" id="clRestart">Новый раунд</button>
         </div>
       `;
       root.querySelector('#clRestart')?.addEventListener('click', () => renderCloze(root, deckId, true));
@@ -443,7 +864,6 @@
     }
 
     const target = card.cloze;
-    const re = new RegExp(target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     const blankHtml = clState.answered
       ? `<span class="cloze-blank ${clState.isCorrect ? 'ok' : 'bad'}">${esc(target)}</span>`
       : `<span class="cloze-blank">${clState.hintLevel > 0 ? esc(maskHint(target, clState.hintLevel)) : '_______'}</span>`;
@@ -454,37 +874,37 @@
     );
 
     root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>2. Пропуски в контексте</h1>
-          <p>Предложение ${clState.idx + 1} из ${clState.queue.length} · Верно: ${clState.score}</p>
-        </div>
+      <div class="study-inline-bar">
         <div class="segmented" id="clModeSeg">
           <button class="seg-btn ${mode === 'choice' ? 'active' : ''}" data-cm="choice">4 варианта</button>
           <button class="seg-btn ${mode === 'type' ? 'active' : ''}" data-cm="type">Ввод с клавиатуры</button>
         </div>
+        <span class="badge">Верно: ${clState.score} / ${total}</span>
       </div>
 
-      <div class="card" style="max-width:720px; margin:0 auto;">
+      <div class="quiz-card">
         <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <div style="display:flex; gap:6px; flex-wrap:wrap;">
             <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
             <span class="badge">${esc(card.section)}</span>
           </div>
-          <span class="badge amber">Смысл: ${esc(card.ru)}</span>
+          <span class="badge amber">${esc(card.ru)}</span>
         </div>
 
         <div class="cloze-sentence">${sentenceHtml}</div>
 
         ${mode === 'choice' ? `
           <div class="options-grid">
-            ${clState.options.map((opt) => {
+            ${clState.options.map((opt, i) => {
               let cls = 'opt-btn';
               if (clState.answered) {
                 if (normalizeEn(opt) === normalizeEn(target)) cls += ' correct';
                 else if (normalizeEn(opt) === normalizeEn(clState.userAnswer)) cls += ' wrong';
               }
-              return `<button class="${cls}" data-opt="${esc(opt)}" ${clState.answered ? 'disabled' : ''}>${esc(opt)}</button>`;
+              return `<button class="${cls}" data-opt="${esc(opt)}" ${clState.answered ? 'disabled' : ''}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
             }).join('')}
           </div>
         ` : `
@@ -503,17 +923,15 @@
             <div style="margin-top:4px; color:var(--text);">
               <strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
             </div>
-            ${card.note ? `<div style="margin-top:6px; font-size:12.5px; opacity:0.9;">${esc(card.note)}</div>` : ''}
+            ${card.note ? `<div style="margin-top:6px; font-size:12.5px; color:var(--amber);">${esc(card.note)}</div>` : ''}
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:10px; flex-wrap:wrap;">
-            <button class="btn sm subtle" id="clSpeak">
-              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-              Озвучить предложение
-            </button>
+            <button class="btn sm subtle" id="clSpeak">${SPEAKER_SVG} Озвучить</button>
             <button class="btn primary" id="clNextBtn">Дальше →</button>
           </div>
         ` : ''}
       </div>
+      <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
 
     root.querySelectorAll('#clModeSeg .seg-btn').forEach((btn) => {
@@ -530,9 +948,10 @@
       clState.answered = true;
       if (clState.isCorrect) {
         clState.score += 1;
+        playFx('ok');
         Store.recordActivity(true);
       } else {
-        // Record mistake & pull card into hard/review queue
+        playFx('bad');
         Store.rateCard(card.id, 1);
       }
       renderCloze(root, deckId, false);
@@ -569,7 +988,14 @@
     root.querySelector('#clNextBtn')?.addEventListener('click', next);
 
     window.onkeydown = (e) => {
-      if (clState.answered && e.key === 'Enter') {
+      if (shouldIgnoreKey(e)) return;
+      if (mode === 'choice' && !clState.answered && ['1', '2', '3', '4'].includes(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (clState.options[idx] !== undefined) {
+          e.preventDefault();
+          submit(clState.options[idx]);
+        }
+      } else if (clState.answered && (e.key === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         next();
       }
@@ -631,8 +1057,32 @@
     if (!nState.leftOrder.length) initMatchBoard(0);
     if (!nState.scalePool.length) initScale(0);
 
+    let progressPct = 0;
+    let metaText = 'C2 Оттенки';
+    if (nState.sub === 'match') {
+      const set = m3.matchSets[nState.matchSetIdx];
+      progressPct = Math.round((nState.matchedIds.size / Math.max(1, set.pairs.length)) * 100);
+      metaText = `${nState.matchedIds.size} / ${set.pairs.length} пар`;
+    } else if (nState.sub === 'eding') {
+      const len = m3.edIng.length;
+      const pos = (nState.edIdx % len) + 1;
+      progressPct = Math.round((pos / len) * 100);
+      metaText = `${pos} / ${len}`;
+    } else if (nState.sub === 'scales') {
+      const filled = nState.scaleSlots.filter(Boolean).length;
+      progressPct = Math.round((filled / 4) * 100);
+      metaText = `Шкала ${nState.scaleIdx + 1} / ${m3.scales.length}`;
+    } else if (nState.sub === 'traps') {
+      const len = m3.traps.length;
+      const pos = (nState.trapIdx % len) + 1;
+      progressPct = Math.round((pos / len) * 100);
+      metaText = `${pos} / ${len}`;
+    }
+
+    syncChrome({ progressPct, metaText, isCombo: false, settingsHtml: '' });
+
     const tabs = `
-      <div class="study-toolbar">
+      <div class="study-inline-bar" style="justify-content:center; max-width:680px;">
         <div class="segmented" id="nuanceSubSeg">
           <button class="seg-btn ${nState.sub === 'match' ? 'active' : ''}" data-sub="match">Пары и идиомы</button>
           <button class="seg-btn ${nState.sub === 'eding' ? 'active' : ''}" data-sub="eding">-ed vs -ing</button>
@@ -648,7 +1098,7 @@
       const set = m3.matchSets[nState.matchSetIdx];
       const allDone = nState.matchedIds.size === set.pairs.length;
       bodyHtml = `
-        <div class="card">
+        <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px;">
             <div>
               <h3 style="margin:0;">${esc(set.title)}</h3>
@@ -696,27 +1146,30 @@
       const ans = nState.edAnswered;
       const sentence = esc(item.prompt).replace('___', `<span class="cloze-blank ${ans ? (ans === item.answer ? 'ok' : 'bad') : ''}">${ans ? esc(item.answer) : '_______'}</span>`);
       bodyHtml = `
-        <div class="card" style="max-width:700px; margin:0 auto;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
+        <div class="quiz-card">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <span class="badge primary">Вопрос ${(nState.edIdx % list.length) + 1} / ${list.length}</span>
-            <span class="badge amber">Смысл: ${esc(item.ru)}</span>
+            <span class="badge amber">${esc(item.ru)}</span>
           </div>
           <div class="cloze-sentence">${sentence}</div>
           <div class="options-grid">
-            ${item.options.map((opt) => {
+            ${item.options.map((opt, i) => {
               let cls = 'opt-btn';
               if (ans) {
                 if (opt === item.answer) cls += ' correct';
                 else if (opt === ans) cls += ' wrong';
               }
-              return `<button class="${cls}" data-edopt="${esc(opt)}" ${ans ? 'disabled' : ''}>${esc(opt)}</button>`;
+              return `<button class="${cls}" data-edopt="${esc(opt)}" ${ans ? 'disabled' : ''}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
             }).join('')}
           </div>
           ${ans ? `
             <div class="feedback-banner ${ans === item.answer ? 'ok' : 'bad'}">
               <strong>${ans === item.answer ? 'Точно!' : `Верно: ${esc(item.answer)}`}</strong> — ${esc(item.explain)}
             </div>
-            <div style="text-align:right; margin-top:12px;">
+            <div style="text-align:right; margin-top:14px;">
               <button class="btn primary" id="edNextBtn">Следующий →</button>
             </div>
           ` : ''}
@@ -729,11 +1182,11 @@
       const isPerfect = nState.scaleChecked && nState.scaleSlots.every((x, i) => x && x.origIdx === i);
 
       bodyHtml = `
-        <div class="card" style="max-width:720px; margin:0 auto;">
+        <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
               <h3 style="margin:0;">${esc(sc.title)}</h3>
-              <small style="color:var(--text-muted);">Нажимай слова снизу, чтобы расставить их от 1 (слабее) до 4 (сильнее). Нажми на слот, чтобы убрать.</small>
+              <small style="color:var(--text-muted);">Расставь от 1 (слабее) до 4 (пик). Нажми на слот, чтобы убрать.</small>
             </div>
             <span class="badge primary">Шкала ${nState.scaleIdx + 1} / ${m3.scales.length}</span>
           </div>
@@ -754,11 +1207,11 @@
           <div class="scale-pool">
             ${nState.scalePool.map((item) => {
               const used = usedSet.has(item.en);
-              return `<button class="btn ${used ? 'subtle' : ''}" data-pool="${esc(item.en)}" ${used || nState.scaleChecked ? 'disabled' : ''}>${esc(item.en)}</button>`;
+              return `<button class="btn sm ${used ? 'subtle' : ''}" data-pool="${esc(item.en)}" ${used || nState.scaleChecked ? 'disabled' : ''}>${esc(item.en)}</button>`;
             }).join('')}
           </div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:16px; gap:10px; flex-wrap:wrap;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:18px; gap:10px; flex-wrap:wrap;">
             <button class="btn sm subtle" id="scaleReset">Сбросить</button>
             ${!nState.scaleChecked ? `
               <button class="btn primary" id="scaleCheck" ${allFilled ? '' : 'disabled'}>Проверить порядок</button>
@@ -780,20 +1233,23 @@
       const item = list[nState.trapIdx % list.length];
       const ans = nState.trapAnswered;
       bodyHtml = `
-        <div class="card" style="max-width:720px; margin:0 auto;">
+        <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <span class="badge violet">${esc(item.tag)}</span>
             <span class="badge">Вопрос ${(nState.trapIdx % list.length) + 1} / ${list.length} · Верно: ${nState.trapScore}</span>
           </div>
           <div class="cloze-sentence">${esc(item.prompt)}</div>
           <div class="options-grid">
-            ${item.options.map((opt) => {
+            ${item.options.map((opt, i) => {
               let cls = 'opt-btn';
               if (ans) {
                 if (opt === item.answer) cls += ' correct';
                 else if (opt === ans) cls += ' wrong';
               }
-              return `<button class="${cls}" data-topt="${esc(opt)}" ${ans ? 'disabled' : ''}>${esc(opt)}</button>`;
+              return `<button class="${cls}" data-topt="${esc(opt)}" ${ans ? 'disabled' : ''}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
             }).join('')}
           </div>
           ${ans ? `
@@ -801,7 +1257,7 @@
               <strong>${ans === item.answer ? 'Точно!' : `Правильно: ${esc(item.answer)}`}</strong>
               <div style="margin-top:4px; color:var(--text);">${esc(item.explain)}</div>
             </div>
-            <div style="text-align:right; margin-top:12px;">
+            <div style="text-align:right; margin-top:14px;">
               <button class="btn primary" id="trapNextBtn">Следующая ловушка →</button>
             </div>
           ` : ''}
@@ -809,16 +1265,7 @@
       `;
     }
 
-    root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>3. Оттенки C2, идиомы и ловушки</h1>
-          <p>Спец-тренажёр по твоим парам синонимов, идиомам, -ed/-ing и предлогам лабы</p>
-        </div>
-      </div>
-      ${tabs}
-      ${bodyHtml}
-    `;
+    root.innerHTML = `${tabs}${bodyHtml}`;
 
     root.querySelectorAll('#nuanceSubSeg .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -827,7 +1274,7 @@
       });
     });
 
-    // Bindings for match
+    // Match
     root.querySelectorAll('[data-mset]').forEach((b) => {
       b.addEventListener('click', () => { initMatchBoard(Number(b.dataset.mset)); renderNuances(root); });
     });
@@ -846,10 +1293,12 @@
           nState.matchedIds.add(r);
           nState.selectedLeft = null;
           nState.wrongPair = null;
+          playFx('ok');
           Store.recordActivity(true);
         } else {
           nState.mistakes += 1;
           nState.wrongPair = { l: nState.selectedLeft, r };
+          playFx('bad');
           Store.recordActivity(false);
           setTimeout(() => { nState.wrongPair = null; renderNuances(root); }, 420);
         }
@@ -861,30 +1310,32 @@
       renderNuances(root);
     });
 
-    // Bindings for -ed/-ing
-    root.querySelectorAll('[data-edopt]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const item = m3.edIng[nState.edIdx % m3.edIng.length];
-        nState.edAnswered = b.dataset.edopt;
-        const ok = nState.edAnswered === item.answer;
-        if (ok) nState.edScore += 1;
-        Store.recordActivity(ok);
-        renderNuances(root);
-      });
-    });
-    root.querySelector('#edNextBtn')?.addEventListener('click', () => {
+    // -ed/-ing
+    const pickEd = (val) => {
+      if (nState.edAnswered) return;
+      const item = m3.edIng[nState.edIdx % m3.edIng.length];
+      nState.edAnswered = val;
+      const ok = nState.edAnswered === item.answer;
+      if (ok) { nState.edScore += 1; playFx('ok'); } else { playFx('bad'); }
+      Store.recordActivity(ok);
+      renderNuances(root);
+    };
+    const nextEd = () => {
       nState.edIdx += 1;
       nState.edAnswered = null;
       renderNuances(root);
-    });
+    };
+    root.querySelectorAll('[data-edopt]').forEach((b) => b.addEventListener('click', () => pickEd(b.dataset.edopt)));
+    root.querySelector('#edNextBtn')?.addEventListener('click', nextEd);
 
-    // Bindings for scales
+    // Scales
     root.querySelectorAll('[data-pool]').forEach((b) => {
       b.addEventListener('click', () => {
         const item = nState.scalePool.find((x) => x.en === b.dataset.pool);
         const emptyIdx = nState.scaleSlots.findIndex((s) => s === null);
         if (item && emptyIdx >= 0) {
           nState.scaleSlots[emptyIdx] = item;
+          playFx('flip');
           renderNuances(root);
         }
       });
@@ -904,6 +1355,7 @@
     root.querySelector('#scaleCheck')?.addEventListener('click', () => {
       nState.scaleChecked = true;
       const ok = nState.scaleSlots.every((x, i) => x && x.origIdx === i);
+      playFx(ok ? 'ok' : 'bad');
       Store.recordActivity(ok);
       renderNuances(root);
     });
@@ -912,22 +1364,46 @@
       renderNuances(root);
     });
 
-    // Bindings for traps
-    root.querySelectorAll('[data-topt]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const item = m3.traps[nState.trapIdx % m3.traps.length];
-        nState.trapAnswered = b.dataset.topt;
-        const ok = nState.trapAnswered === item.answer;
-        if (ok) nState.trapScore += 1;
-        Store.recordActivity(ok);
-        renderNuances(root);
-      });
-    });
-    root.querySelector('#trapNextBtn')?.addEventListener('click', () => {
+    // Traps
+    const pickTrap = (val) => {
+      if (nState.trapAnswered) return;
+      const item = m3.traps[nState.trapIdx % m3.traps.length];
+      nState.trapAnswered = val;
+      const ok = nState.trapAnswered === item.answer;
+      if (ok) { nState.trapScore += 1; playFx('ok'); } else { playFx('bad'); }
+      Store.recordActivity(ok);
+      renderNuances(root);
+    };
+    const nextTrap = () => {
       nState.trapIdx += 1;
       nState.trapAnswered = null;
       renderNuances(root);
-    });
+    };
+    root.querySelectorAll('[data-topt]').forEach((b) => b.addEventListener('click', () => pickTrap(b.dataset.topt)));
+    root.querySelector('#trapNextBtn')?.addEventListener('click', nextTrap);
+
+    window.onkeydown = (e) => {
+      if (shouldIgnoreKey(e)) return;
+      if (nState.sub === 'eding') {
+        const item = m3.edIng[nState.edIdx % m3.edIng.length];
+        if (!nState.edAnswered && ['1', '2', '3', '4'].includes(e.key)) {
+          const opt = item.options[Number(e.key) - 1];
+          if (opt !== undefined) { e.preventDefault(); pickEd(opt); }
+        } else if (nState.edAnswered && (e.key === 'Enter' || e.code === 'Space')) {
+          e.preventDefault();
+          nextEd();
+        }
+      } else if (nState.sub === 'traps') {
+        const item = m3.traps[nState.trapIdx % m3.traps.length];
+        if (!nState.trapAnswered && ['1', '2', '3', '4'].includes(e.key)) {
+          const opt = item.options[Number(e.key) - 1];
+          if (opt !== undefined) { e.preventDefault(); pickTrap(opt); }
+        } else if (nState.trapAnswered && (e.key === 'Enter' || e.code === 'Space')) {
+          e.preventDefault();
+          nextTrap();
+        }
+      }
+    };
   }
 
   // =========================================================================
@@ -943,7 +1419,6 @@
     userAnswer: '',
     options: [],
     playerRunning: false,
-    playerStep: 'idle', // 'en' | 'ru' | 'ex'
     playerTimer: null
   };
 
@@ -964,7 +1439,6 @@
 
   function stopRoadPlayer() {
     auState.playerRunning = false;
-    auState.playerStep = 'idle';
     if (auState.playerTimer) {
       clearTimeout(auState.playerTimer);
       auState.playerTimer = null;
@@ -994,31 +1468,48 @@
       auState.options = auState.queue[0] ? buildRuOptions(auState.queue[0], Store.getAllCards()) : [];
     }
 
-    const card = auState.queue[auState.idx];
     const rateBtns = [0.75, 0.95, 1.1].map((r) =>
       `<button class="seg-btn ${prefs.rate === r ? 'active' : ''}" data-rateval="${r}">${r}x</button>`
     ).join('');
 
-    const headerHtml = `
-      <div class="page-head">
-        <div>
-          <h1>4. На слух (Аудио-спринт)</h1>
-          <p>Тренировка восприятия на слух и произношения · Удобно в наушниках</p>
-        </div>
-        <div class="segmented" id="auRateSeg">${rateBtns}</div>
+    const settingsHtml = `
+      <div class="pop-row">
+        <span class="pop-label">Скорость речи</span>
+        <div class="segmented" id="auRateSegPop">${rateBtns}</div>
       </div>
-      <div class="study-toolbar">
+    `;
+    const bindSettings = (popEl) => {
+      popEl.querySelectorAll('#auRateSegPop .seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          Store.setPref('rate', Number(btn.dataset.rateval));
+          renderAudioSprint(root, deckId, false);
+        });
+      });
+    };
+
+    const card = auState.queue[auState.idx];
+    const total = auState.queue.length;
+    syncChrome({
+      progressPct: card && total ? Math.round((auState.idx / total) * 100) : 100,
+      metaText: card ? `${auState.idx + 1} / ${total}` : `Итог: ${auState.score}`,
+      isCombo: false,
+      settingsHtml,
+      bindSettings
+    });
+
+    const modeTabsHtml = `
+      <div class="study-inline-bar">
         <div class="segmented" id="auModeSeg">
           <button class="seg-btn ${mode === 'choice' ? 'active' : ''}" data-am="choice">4 перевода</button>
           <button class="seg-btn ${mode === 'dictation' ? 'active' : ''}" data-am="dictation">Диктант</button>
           <button class="seg-btn ${mode === 'player' ? 'active' : ''}" data-am="player">Плеер в дорогу</button>
         </div>
-        ${!Speech.isSupported() ? '<span class="badge danger">Браузер не поддерживает SpeechSynthesis</span>' : ''}
+        ${!Speech.isSupported() ? '<span class="badge danger">Нет SpeechSynthesis</span>' : `<span class="badge">Скорость: ${prefs.rate}x</span>`}
       </div>
     `;
 
     if (!card) {
-      root.innerHTML = `${headerHtml}<div class="card" style="text-align:center; padding:32px;"><h2>Раунд завершён!</h2><p>Верно: ${auState.score} из ${auState.queue.length}</p><button class="btn primary" id="auRestart">Ещё раз</button></div>`;
+      root.innerHTML = `${modeTabsHtml}<div class="quiz-card" style="text-align:center; padding:36px 20px;"><h2>Раунд завершён!</h2><p style="color:var(--text-muted); margin-bottom:18px;">Верно: <strong>${auState.score} из ${total}</strong></p><button class="btn primary" id="auRestart">Ещё раз</button></div>`;
       bindAuToolbar(root, deckId);
       root.querySelector('#auRestart')?.addEventListener('click', () => renderAudioSprint(root, deckId, true));
       return;
@@ -1026,11 +1517,11 @@
 
     if (mode === 'player') {
       root.innerHTML = `
-        ${headerHtml}
-        <div class="card" style="max-width:680px; margin:0 auto; text-align:center;">
+        ${modeTabsHtml}
+        <div class="quiz-card" style="text-align:center;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-            <span class="badge">${auState.idx + 1} / ${auState.queue.length}</span>
+            <span class="badge">${auState.idx + 1} / ${total}</span>
           </div>
           <div class="audio-orb-wrap">
             <button class="audio-orb ${auState.playerRunning ? 'playing' : ''}" id="auPlayerToggle" aria-label="Старт/Пауза">
@@ -1038,13 +1529,13 @@
                 ? '<svg viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>'
                 : '<svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg>'}
             </button>
-            <small style="color:var(--text-muted);">${auState.playerRunning ? 'Идёт цикл: EN слово → RU перевод → EN пример' : 'Нажми Play — плеер будет сам листать слова'}</small>
+            <small style="color:var(--text-muted);">${auState.playerRunning ? 'Цикл: EN слово → RU перевод → EN пример' : 'Нажми Play — плеер сам пролистает колоду'}</small>
           </div>
-          <h2 class="fc-word" style="margin-top:8px;">${esc(card.en)}</h2>
+          <h2 class="fc-word" style="margin-top:6px;">${esc(card.en)}</h2>
           ${card.ipa ? `<div class="fc-ipa">${esc(card.ipa)}</div>` : ''}
           <p class="fc-ru" style="margin-top:10px;">${esc(card.ru)}</p>
           ${card.example ? `<div class="example-box" style="text-align:left; margin-top:12px;"><span>${highlightInSentence(card.example, card.cloze || card.en)}</span></div>` : ''}
-          <div style="display:flex; justify-content:center; gap:10px; margin-top:16px;">
+          <div style="display:flex; justify-content:center; gap:10px; margin-top:18px;">
             <button class="btn subtle" id="auPrev">← Предыдущее</button>
             <button class="btn subtle" id="auNext">Следующее →</button>
           </div>
@@ -1107,11 +1598,11 @@
 
     // Choice or Dictation mode
     root.innerHTML = `
-      ${headerHtml}
-      <div class="card" style="max-width:680px; margin:0 auto;">
+      ${modeTabsHtml}
+      <div class="quiz-card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-          <span class="badge">${auState.idx + 1} / ${auState.queue.length} · Верно: ${auState.score}</span>
+          <span class="badge">${auState.idx + 1} / ${total} · Верно: ${auState.score}</span>
         </div>
 
         <div class="audio-orb-wrap">
@@ -1126,13 +1617,16 @@
 
         ${mode === 'choice' ? `
           <div class="options-grid">
-            ${auState.options.map((opt) => {
+            ${auState.options.map((opt, i) => {
               let cls = 'opt-btn';
               if (auState.answered) {
                 if (opt === card.ru) cls += ' correct';
                 else if (opt === auState.userAnswer) cls += ' wrong';
               }
-              return `<button class="${cls}" data-auopt="${esc(opt)}" ${auState.answered ? 'disabled' : ''}>${esc(opt)}</button>`;
+              return `<button class="${cls}" data-auopt="${esc(opt)}" ${auState.answered ? 'disabled' : ''}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
             }).join('')}
           </div>
         ` : `
@@ -1146,28 +1640,35 @@
           <div class="feedback-banner ${auState.isCorrect ? 'ok' : 'bad'}">
             <strong>${auState.isCorrect ? 'Верно!' : 'Запомни это слово:'}</strong>
             <div style="margin-top:5px; color:var(--text);">
-              <strong style="font-family:var(--font-serif); font-size:18px;">${esc(card.en)}</strong>
+              <strong style="font-family:var(--font-display); font-size:18px;">${esc(card.en)}</strong>
               ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
             </div>
             ${card.example ? `<div style="margin-top:6px; font-size:13px; color:var(--text-muted);">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
           </div>
-          <div style="text-align:right; margin-top:12px;">
+          <div style="text-align:right; margin-top:14px;">
             <button class="btn primary" id="auNextQ">Следующее →</button>
           </div>
         ` : ''}
       </div>
+      <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> повтор · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>R</kbd> повтор · <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
 
     bindAuToolbar(root, deckId);
 
-    // Auto-speak on fresh card
+    const orb = root.querySelector('#auPlayBtn');
+    const speakWithRipple = async (txt, opts) => {
+      orb?.classList.add('playing');
+      await Speech.speak(txt, opts);
+      orb?.classList.remove('playing');
+    };
+
     if (!auState.answered) {
-      Speech.speak(card.en);
+      speakWithRipple(card.en);
     }
 
-    root.querySelector('#auPlayBtn')?.addEventListener('click', () => Speech.speak(card.en));
-    root.querySelector('#auPlaySlow')?.addEventListener('click', () => Speech.speak(card.en, { rate: 0.7 }));
-    root.querySelector('#auPlayCtx')?.addEventListener('click', () => Speech.speak(card.example, { raw: true }));
+    orb?.addEventListener('click', () => speakWithRipple(card.en));
+    root.querySelector('#auPlaySlow')?.addEventListener('click', () => speakWithRipple(card.en, { rate: 0.7 }));
+    root.querySelector('#auPlayCtx')?.addEventListener('click', () => speakWithRipple(card.example, { raw: true }));
 
     const answer = (val, isDict = false) => {
       if (auState.answered) return;
@@ -1176,8 +1677,10 @@
       auState.answered = true;
       if (auState.isCorrect) {
         auState.score += 1;
+        playFx('ok');
         Store.recordActivity(true);
       } else {
+        playFx('bad');
         Store.rateCard(card.id, 1);
       }
       renderAudioSprint(root, deckId, false);
@@ -1208,9 +1711,19 @@
     root.querySelector('#auNextQ')?.addEventListener('click', nextQ);
 
     window.onkeydown = (e) => {
-      if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
-      if (e.key.toLowerCase() === 'r') Speech.speak(card.en);
-      if (auState.answered && e.key === 'Enter') nextQ();
+      if (shouldIgnoreKey(e)) return;
+      if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') {
+        speakWithRipple(card.en);
+      } else if (mode === 'choice' && !auState.answered && ['1', '2', '3', '4'].includes(e.key)) {
+        const idx = Number(e.key) - 1;
+        if (auState.options[idx] !== undefined) {
+          e.preventDefault();
+          answer(auState.options[idx], false);
+        }
+      } else if (auState.answered && (e.key === 'Enter' || e.code === 'Space')) {
+        e.preventDefault();
+        nextQ();
+      }
     };
   }
 
@@ -1219,12 +1732,6 @@
       btn.addEventListener('click', () => {
         stopRoadPlayer();
         Store.setPref('audioMode', btn.dataset.am);
-        renderAudioSprint(root, deckId, false);
-      });
-    });
-    root.querySelectorAll('#auRateSeg .seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        Store.setPref('rate', Number(btn.dataset.rateval));
         renderAudioSprint(root, deckId, false);
       });
     });
@@ -1248,7 +1755,6 @@
   function pickTargetWords(deckId, count) {
     const cards = Store.getCardsByDeck(deckId);
     const srs = Store.getState().srs;
-    // Prioritize learning/hard cards first, then fresh, then mastered
     const scored = cards.map((c) => {
       const s = srs[c.id];
       let weight = Math.random();
@@ -1319,29 +1825,45 @@
     const inspected = spState.targets.find((c) => c.id === spState.inspectedId);
     const stories = Store.getState().stories || [];
 
-    root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>5. Вывод в речь (Мини-история)</h1>
-          <p>Свяжи 3–5 новых слов в короткую ситуацию — так они быстрее переходят в актив</p>
-        </div>
-        <div class="segmented" id="spCountSeg">
+    const settingsHtml = `
+      <div class="pop-row">
+        <span class="pop-label">Количество слов</span>
+        <div class="segmented" id="spCountSegPop">
           ${[3, 4, 5].map((n) => `<button class="seg-btn ${spState.count === n ? 'active' : ''}" data-cnt="${n}">${n} слов</button>`).join('')}
         </div>
       </div>
+    `;
+    const bindSettings = (popEl) => {
+      popEl.querySelectorAll('#spCountSegPop .seg-btn').forEach((b) => {
+        b.addEventListener('click', () => {
+          spState.count = Number(b.dataset.cnt);
+          renderSpeakMode(root, deckId, true);
+        });
+      });
+    };
 
-      <div class="study-toolbar">
+    const pct = spState.targets.length ? Math.round((usedCount / spState.targets.length) * 100) : 0;
+    syncChrome({
+      progressPct: pct,
+      metaText: `${usedCount} / ${spState.targets.length} слов`,
+      isCombo: usedCount === spState.targets.length && usedCount > 0,
+      settingsHtml,
+      bindSettings
+    });
+
+    root.innerHTML = `
+      <div class="study-inline-bar">
         <div class="segmented" id="spTypeSeg">
-          <button class="seg-btn ${!spState.oralMode ? 'active' : ''}" data-oral="0">Письменно (автопроверка слов)</button>
-          <button class="seg-btn ${spState.oralMode ? 'active' : ''}" data-oral="1">Устно (таймер 60 сек)</button>
+          <button class="seg-btn ${!spState.oralMode ? 'active' : ''}" data-oral="0">Письменно</button>
+          <button class="seg-btn ${spState.oralMode ? 'active' : ''}" data-oral="1">Устно · 60с</button>
         </div>
-        <button class="btn sm" id="spRefresh">Другие слова</button>
+        <button class="btn sm subtle" id="spRefresh">Другие слова</button>
       </div>
 
-      <div class="card">
+      <div class="quiz-card">
         <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong id="spUsedCounter">Используй эти слова (${usedCount}/${spState.targets.length}):</strong>
-          <small style="color:var(--text-soft);">Нажми на слово для подсказки и озвучки${spState.oralMode ? ' (повторно — отметить)' : ''}</small>
+          <strong id="spUsedCounter">Вплети эти слова (${usedCount}/${spState.targets.length}):</strong>
+          <small style="color:var(--text-soft);">Нажми на слово для подсказки${spState.oralMode ? ' (повторно — отметить)' : ''}</small>
         </div>
 
         <div class="target-chips" id="spChips">
@@ -1360,35 +1882,37 @@
               <strong>${esc(inspected.en)}</strong> ${inspected.ipa ? `<span class="dict-ipa">${esc(inspected.ipa)}</span>` : ''} — ${esc(inspected.ru)}
               ${inspected.example ? `<div style="margin-top:4px; color:var(--text-muted); font-size:13.5px;">${highlightInSentence(inspected.example, inspected.cloze || inspected.en)}</div>` : ''}
             </div>
-            <button class="icon-btn sm" id="spSpeakInsp"><svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg></button>
+            <button class="icon-btn sm" id="spSpeakInsp">${SPEAKER_SVG}</button>
           </div>
         ` : ''}
 
         ${!spState.oralMode ? `
-          <textarea class="story-area" id="spTextarea" placeholder="Напиши 2–5 предложений на английском, стараясь естественно вплести все слова выше...">${esc(spState.text)}</textarea>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
+          <textarea class="story-area" id="spTextarea" placeholder="Напиши 2–5 предложений на английском, стараясь естественно использовать слова выше...">${esc(spState.text)}</textarea>
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:8px; flex-wrap:wrap;">
             <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button class="btn primary" id="spSaveStory" ${!spState.text.trim() ? 'disabled' : ''}>Сохранить и засчитать в SRS</button>
+              <button class="btn primary" id="spSaveStory" ${!spState.text.trim() ? 'disabled' : ''}>Сохранить и засчитать</button>
               <button class="btn subtle" id="spCopyPrompt" ${!spState.text.trim() ? 'disabled' : ''}>Скопировать для проверки</button>
             </div>
-            <small style="color:var(--text-soft);">Слова подсвечиваются зелёным по мере ввода</small>
+            <small style="color:var(--text-soft);">Подсветка обновляется автоматически</small>
           </div>
         ` : `
-          <div style="text-align:center; padding:18px 10px; background:var(--bg); border-radius:14px; border:1px solid var(--border);">
-            <div style="font-size:38px; font-weight:800; font-family:var(--font-mono); color:var(--primary);" id="spTimerDisp">${spState.timerSec}s</div>
-            <p style="margin:6px 0 14px; color:var(--text-muted); font-size:13.5px;">Расскажи короткую историю вслух и отмечай использованные слова</p>
+          <div style="text-align:center; padding:22px 12px; background:var(--bg); border-radius:16px; border:1px solid var(--border);">
+            <div style="font-size:40px; font-weight:800; font-family:var(--font-mono); color:var(--primary);" id="spTimerDisp">${spState.timerSec}s</div>
+            <p style="margin:6px 0 16px; color:var(--text-muted); font-size:13.5px;">Расскажи короткую историю вслух и отмечай использованные слова</p>
             <div style="display:flex; justify-content:center; gap:8px; flex-wrap:wrap;">
               <button class="btn primary" id="spTimerToggle">${spState.timerId ? 'Пауза' : 'Старт таймера'}</button>
               <button class="btn subtle" id="spTimerReset">Сброс 60с</button>
-              <button class="btn" id="spOralCredit" ${usedCount === 0 ? 'disabled' : ''}>Засчитать отмеченные (${usedCount})</button>
+              <button class="btn tinted" id="spOralCredit" ${usedCount === 0 ? 'disabled' : ''}>Засчитать (${usedCount})</button>
             </div>
           </div>
         `}
       </div>
 
       ${stories.length ? `
-        <div class="section-label">Журнал твоих мини-историй (${stories.length})</div>
-        <div class="card">
+        <div class="section-head" style="max-width:680px; margin:24px auto 10px;">
+          <p class="section-label">Журнал мини-историй (${stories.length})</p>
+        </div>
+        <div class="quiz-card" style="padding:16px 22px;">
           ${stories.slice(0, 8).map((st) => `
             <div class="story-history-item">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:6px; flex-wrap:wrap;">
@@ -1409,12 +1933,6 @@
       ` : ''}
     `;
 
-    root.querySelectorAll('#spCountSeg .seg-btn').forEach((b) => {
-      b.addEventListener('click', () => {
-        spState.count = Number(b.dataset.cnt);
-        renderSpeakMode(root, deckId, true);
-      });
-    });
     root.querySelectorAll('#spTypeSeg .seg-btn').forEach((b) => {
       b.addEventListener('click', () => {
         stopSpeakTimer();
@@ -1446,7 +1964,6 @@
     if (ta) {
       ta.addEventListener('input', () => {
         spState.text = ta.value;
-        // Live update chips without losing focus
         let cnt = 0;
         spState.targets.forEach((c) => {
           const used = isWordUsedInText(c, spState.text);
@@ -1459,11 +1976,15 @@
           }
         });
         const cntEl = root.querySelector('#spUsedCounter');
-        if (cntEl) cntEl.textContent = `Используй эти слова (${cnt}/${spState.targets.length}):`;
+        if (cntEl) cntEl.textContent = `Вплети эти слова (${cnt}/${spState.targets.length}):`;
         const saveBtn = root.querySelector('#spSaveStory');
         const copyBtn = root.querySelector('#spCopyPrompt');
         if (saveBtn) saveBtn.disabled = !spState.text.trim();
         if (copyBtn) copyBtn.disabled = !spState.text.trim();
+        const fill = document.getElementById('studyProgressFill');
+        const meta = document.getElementById('studyMetaPill');
+        if (fill && spState.targets.length) fill.style.width = `${Math.round((cnt / spState.targets.length) * 100)}%`;
+        if (meta) meta.textContent = `${cnt} / ${spState.targets.length} слов`;
       });
     }
 
@@ -1474,6 +1995,7 @@
         text: spState.text.trim()
       });
       usedCards.forEach((c) => Store.rateCard(c.id, 3));
+      playFx('ok');
       App.toast(`Сохранено! Засчитано слов в SRS: ${usedCards.length}`);
       renderSpeakMode(root, deckId, true);
     });
@@ -1501,6 +2023,7 @@
           if (el) el.textContent = `${spState.timerSec}s`;
           if (spState.timerSec <= 0) {
             stopSpeakTimer();
+            playFx('milestone');
             App.toast('Время вышло! Отметь слова, которые успел использовать.');
             renderSpeakMode(root, deckId, false);
           }
@@ -1517,6 +2040,7 @@
 
     root.querySelector('#spOralCredit')?.addEventListener('click', () => {
       spState.targets.filter((c) => spState.manualUsed.has(c.id)).forEach((c) => Store.rateCard(c.id, 3));
+      playFx('ok');
       App.toast(`Засчитано в SRS: ${usedCount} слов`);
       renderSpeakMode(root, deckId, true);
     });
@@ -1530,6 +2054,7 @@
   }
 
   window.Modes = {
+    renderSprint,
     renderFlashcards,
     renderCloze,
     renderNuances,

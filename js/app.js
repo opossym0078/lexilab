@@ -1,12 +1,20 @@
-// LexiLab Main App Controller: Router, Home, Dictionary, .docx Importer & Sync
+// LexiLab Main App Controller: Topbar, Focus Chrome, Home Warm-up, Dictionary, .docx Importer & Sync
 (function () {
   const esc = (s) => Modes.esc(s);
 
   let currentView = 'home';
   const dictFilter = { q: '', deck: 'all', status: 'all' };
-  let pendingImport = null; // { fileName, items: [{...checked}] }
+  let pendingImport = null;
 
-  const TRAINING_VIEWS = new Set(['flashcards', 'cloze', 'audio', 'speak']);
+  const TRAINING_VIEWS = new Set(['sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
+
+  const homeWarmup = {
+    card: null,
+    options: [],
+    answered: false,
+    picked: '',
+    isCorrect: false
+  };
 
   function toast(msg) {
     const el = document.getElementById('toast');
@@ -14,88 +22,144 @@
     el.textContent = msg;
     el.classList.remove('hidden');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.add('hidden'), 2800);
+    toast._t = setTimeout(() => el.classList.add('hidden'), 2600);
+  }
+
+  function hexToRgba(hex, alpha) {
+    const clean = (hex || '#4255FF').replace('#', '');
+    if (clean.length !== 6) return `rgba(66, 85, 255, ${alpha})`;
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function getDeckIconSvg(iconName) {
+    const map = {
+      book: '<svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
+      atom: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(45 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-45 12 12)"/></svg>',
+      spark: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>',
+      headphones: '<svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>',
+      bookmark: '<svg viewBox="0 0 24 24"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>',
+      flask: '<svg viewBox="0 0 24 24"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3"/><path d="M7.5 15h9"/></svg>'
+    };
+    return map[iconName] || '<svg viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
   }
 
   function applyThemeAndAccent() {
     const prefs = Store.getState().prefs;
     document.documentElement.setAttribute('data-theme', prefs.theme || 'light');
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', prefs.theme === 'dark' ? '#11151B' : '#0F6B5E');
+    if (meta) meta.setAttribute('content', prefs.theme === 'dark' ? '#0A0E1A' : '#4255FF');
 
     const accLabel = prefs.accent === 'en-US' ? 'US' : 'UK';
-    const sideAcc = document.getElementById('accentLabelSide');
-    const mobAcc = document.getElementById('accentToggleMob');
-    if (sideAcc) sideAcc.textContent = accLabel;
-    if (mobAcc) mobAcc.textContent = accLabel;
+    const accBtn = document.getElementById('accentToggle');
+    if (accBtn) accBtn.textContent = accLabel;
+
+    const fxOn = prefs.soundFx !== false;
+    document.getElementById('fxIconOn')?.classList.toggle('hidden', !fxOn);
+    document.getElementById('fxIconOff')?.classList.toggle('hidden', fxOn);
   }
 
   function updateGlobalBadges() {
     const st = Store.getDeckStats('all');
-    const dueTotal = st.due + Math.min(st.fresh, 15);
-    const badge = document.getElementById('dueBadgeSide');
+    const dueCount = st.due > 0 ? st.due : Math.min(st.fresh, 15);
+    const badge = document.getElementById('dueBadgeTop');
     if (badge) {
-      badge.textContent = st.due > 0 ? st.due : st.fresh;
-      badge.classList.toggle('zero', dueTotal === 0);
+      badge.textContent = dueCount;
+      badge.classList.toggle('zero', dueCount === 0);
     }
-    const streakEl = document.getElementById('sideStreakText');
+
+    const goal = Store.getDailyGoalProgress();
+    const streak = Store.getStreak();
+    const streakEl = document.getElementById('topStreakText');
     if (streakEl) {
-      const today = Store.getTodayCount();
-      const streak = Store.getStreak();
-      streakEl.textContent = `${today} сегодня · ${streak} дн.`;
+      streakEl.textContent = streak > 0 ? `${goal.today}/${goal.goal} · ${streak}д` : `${goal.today} / ${goal.goal}`;
     }
   }
 
-  function renderDeckBar() {
-    const bar = document.getElementById('deckBar');
-    const inner = document.getElementById('deckBarInner');
-    if (!bar || !inner) return;
-    if (!TRAINING_VIEWS.has(currentView)) {
-      bar.classList.add('hidden');
-      return;
+  function closeSettingsPopover() {
+    const pop = document.getElementById('studySettingsPopover');
+    const btn = document.getElementById('studySettingsBtn');
+    if (pop) pop.classList.add('hidden');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+
+  function updateStudyChrome({ progressPct = 0, metaText = '', isCombo = false, settingsHtml = '', bindSettings = null } = {}) {
+    const fill = document.getElementById('studyProgressFill');
+    if (fill) fill.style.width = `${Math.max(0, Math.min(100, progressPct))}%`;
+
+    const meta = document.getElementById('studyMetaPill');
+    if (meta) {
+      meta.textContent = metaText;
+      meta.classList.toggle('combo', Boolean(isCombo));
     }
-    bar.classList.remove('hidden');
-    const sel = Store.getState().prefs.selectedDeck || 'all';
-    const decks = Store.getAllDecks();
-    const hardCount = Store.getCardsByDeck('hard').length;
-    const fixCount = Store.getCardsByDeck('fixes').length;
 
-    const chips = [
-      { id: 'all', label: `Все (${Store.getAllCards().length})` },
-      ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getCardsByDeck(d.id).length})` })),
-      ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : []),
-      ...(fixCount > 0 ? [{ id: 'fixes', label: `Поправки (${fixCount})` }] : [])
-    ];
+    const btn = document.getElementById('studySettingsBtn');
+    const pop = document.getElementById('studySettingsPopover');
+    if (btn && pop) {
+      if (!settingsHtml) {
+        btn.classList.add('hidden');
+        pop.classList.add('hidden');
+        pop.innerHTML = '';
+      } else {
+        btn.classList.remove('hidden');
+        pop.innerHTML = settingsHtml;
+        if (typeof bindSettings === 'function') {
+          bindSettings(pop);
+        }
+      }
+    }
+  }
 
-    inner.innerHTML = chips.map((c) => `
-      <button class="deck-chip ${sel === c.id ? 'active' : ''}" data-deckchip="${esc(c.id)}">${esc(c.label)}</button>
-    `).join('');
+  function syncStudyHeaderControls() {
+    const selEl = document.getElementById('studyDeckSelect');
+    if (selEl) {
+      if (currentView === 'nuances') {
+        selEl.classList.add('hidden');
+      } else {
+        selEl.classList.remove('hidden');
+        const sel = Store.getState().prefs.selectedDeck || 'all';
+        const decks = Store.getAllDecks();
+        const hardCount = Store.getCardsByDeck('hard').length;
+        const fixCount = Store.getCardsByDeck('fixes').length;
+        const opts = [
+          { id: 'all', label: `Все колоды (${Store.getAllCards().length})` },
+          ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getCardsByDeck(d.id).length})` })),
+          ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : []),
+          ...(fixCount > 0 ? [{ id: 'fixes', label: `Поправки (${fixCount})` }] : [])
+        ];
+        selEl.innerHTML = opts.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+      }
+    }
 
-    inner.querySelectorAll('[data-deckchip]').forEach((b) => {
-      b.addEventListener('click', () => {
-        Store.setPref('selectedDeck', b.dataset.deckchip);
-        renderDeckBar();
-        renderCurrentView(true);
-      });
+    document.querySelectorAll('#studyModeTabs .study-tab').forEach((t) => {
+      t.classList.toggle('active', t.dataset.mode === currentView);
     });
   }
 
   function setActiveNav(view) {
-    document.querySelectorAll('#sideNav .nav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.view === view);
+    const topView = TRAINING_VIEWS.has(view) ? 'modes-hub' : view;
+    document.querySelectorAll('#topNav .top-nav-item').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === topView);
     });
-    const mobView = ['cloze', 'nuances', 'audio', 'speak'].includes(view) ? 'modes-hub' : view;
     document.querySelectorAll('#bottomNav .bnav-item').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.view === mobView);
+      btn.classList.toggle('active', btn.dataset.view === topView);
     });
   }
 
   function navigate(view, opts = {}) {
     Modes.cleanup();
+    closeSettingsPopover();
     if (opts.deck) Store.setPref('selectedDeck', opts.deck);
     currentView = view;
+
+    const isStudy = TRAINING_VIEWS.has(view);
+    document.body.classList.toggle('study-mode', isStudy);
+    document.getElementById('studyHeader')?.classList.toggle('hidden', !isStudy);
+
     setActiveNav(view);
-    renderDeckBar();
+    if (isStudy) syncStudyHeaderControls();
     renderCurrentView(true);
     window.scrollTo({ top: 0, behavior: 'instant' });
   }
@@ -107,6 +171,7 @@
 
     if (currentView === 'home') renderHome(root);
     else if (currentView === 'modes-hub') renderModesHub(root);
+    else if (currentView === 'sprint') Modes.renderSprint(root, deckId, forceReset);
     else if (currentView === 'flashcards') Modes.renderFlashcards(root, deckId, forceReset);
     else if (currentView === 'cloze') Modes.renderCloze(root, deckId, forceReset);
     else if (currentView === 'nuances') Modes.renderNuances(root);
@@ -117,99 +182,244 @@
   }
 
   // =========================================================================
+  // HOME WARM-UP HELPER (Freerice-style 1-question widget)
+  // =========================================================================
+  function pickWarmupQuestion() {
+    const all = Store.getAllCards();
+    if (!all.length) return;
+    const srs = Store.getState().srs;
+    const priority = all.filter((c) => !srs[c.id] || srs[c.id].due <= Date.now());
+    const pool = priority.length ? priority : all;
+    const card = pool[Math.floor(Math.random() * pool.length)];
+
+    const seen = new Set([card.ru.trim().toLowerCase()]);
+    const distractors = [];
+    const shuffled = [...all].sort(() => Math.random() - 0.5);
+    for (const c of shuffled) {
+      const k = (c.ru || '').trim().toLowerCase();
+      if (c.id !== card.id && k && !seen.has(k)) {
+        seen.add(k);
+        distractors.push(c.ru);
+        if (distractors.length === 3) break;
+      }
+    }
+    homeWarmup.card = card;
+    homeWarmup.options = [card.ru, ...distractors].sort(() => Math.random() - 0.5);
+    homeWarmup.answered = false;
+    homeWarmup.picked = '';
+    homeWarmup.isCorrect = false;
+  }
+
+  function renderWarmupInner(container) {
+    if (!container) return;
+    if (!homeWarmup.card) pickWarmupQuestion();
+    const card = homeWarmup.card;
+    if (!card) { container.innerHTML = ''; return; }
+
+    container.innerHTML = `
+      <div class="warmup-top">
+        <span class="warmup-eyebrow">⚡ Быстрая разминка · 1 слово</span>
+        <span class="badge">${esc((Store.getAllDecks().find((d) => d.id === card.deck) || {}).short || card.deck)}</span>
+      </div>
+      <div class="warmup-prompt-row">
+        <div>
+          <span class="warmup-word">${esc(card.en)}</span>
+          ${card.ipa ? `<span class="warmup-ipa">${esc(card.ipa)}</span>` : ''}
+        </div>
+        <button class="icon-btn sm" id="wuSpeak" title="Озвучить">
+          <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+        </button>
+      </div>
+      <div class="options-grid">
+        ${homeWarmup.options.map((opt) => {
+          let cls = 'opt-btn';
+          if (homeWarmup.answered) {
+            if (opt === card.ru) cls += ' correct';
+            else if (opt === homeWarmup.picked) cls += ' wrong';
+          }
+          return `<button class="${cls}" data-wuopt="${esc(opt)}" ${homeWarmup.answered ? 'disabled' : ''}>
+            <span class="opt-text">${esc(opt)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+      ${homeWarmup.answered ? `
+        <div class="feedback-banner ${homeWarmup.isCorrect ? 'ok' : 'bad'}" style="margin-top:12px;">
+          <strong>${homeWarmup.isCorrect ? 'Точно!' : `Ответ: ${esc(card.ru)}`}</strong>
+          ${card.example ? `<div style="margin-top:4px; color:var(--text-muted); font-size:13px;">${Modes.highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
+        </div>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
+          <button class="btn sm tinted" id="wuOpenSprint">Открыть полный спринт</button>
+          <button class="btn sm primary" id="wuNext">Ещё слово →</button>
+        </div>
+      ` : ''}
+    `;
+
+    container.querySelector('#wuSpeak')?.addEventListener('click', () => Speech.speak(card.en));
+    container.querySelector('#wuOpenSprint')?.addEventListener('click', () => navigate('sprint', { deck: 'all' }));
+    container.querySelector('#wuNext')?.addEventListener('click', () => {
+      pickWarmupQuestion();
+      renderWarmupInner(container);
+    });
+    container.querySelectorAll('[data-wuopt]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (homeWarmup.answered) return;
+        homeWarmup.picked = b.dataset.wuopt;
+        homeWarmup.isCorrect = homeWarmup.picked === card.ru;
+        homeWarmup.answered = true;
+        if (homeWarmup.isCorrect) {
+          if (window.Fx) Fx.ok();
+          Store.recordActivity(true);
+        } else {
+          if (window.Fx) Fx.bad();
+          Store.rateCard(card.id, 1);
+        }
+        renderWarmupInner(container);
+        updateHomeGoalRing();
+      });
+    });
+  }
+
+  function updateHomeGoalRing() {
+    const goal = Store.getDailyGoalProgress();
+    const circ = 2 * Math.PI * 30;
+    const offset = circ * (1 - goal.pct / 100);
+    const fg = document.getElementById('homeGoalFg');
+    const val = document.getElementById('homeGoalToday');
+    const tgt = document.getElementById('homeGoalTarget');
+    if (fg) {
+      fg.style.strokeDashoffset = String(offset.toFixed(1));
+      fg.classList.toggle('done', goal.today >= goal.goal);
+    }
+    if (val) val.textContent = goal.today;
+    if (tgt) tgt.textContent = `/ ${goal.goal}`;
+  }
+
+  // =========================================================================
   // VIEW: HOME
   // =========================================================================
   function renderHome(root) {
     const overall = Store.getDeckStats('all');
     const decks = Store.getAllDecks();
-    const today = Store.getTodayCount();
     const streak = Store.getStreak();
     const fixCount = Store.getCardsByDeck('fixes').length;
+    const goal = Store.getDailyGoalProgress();
+    const circ = 2 * Math.PI * 30;
+    const dashOffset = (circ * (1 - goal.pct / 100)).toFixed(1);
+
+    const modes = [
+      { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта, комбо-серия и автопереход в стиле Freerice', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+      { id: 'flashcards', title: 'Карточки SRS', desc: '3D-переворот, SM-2 интервалы, ввод и озвучка', bg: 'rgba(16, 185, 129, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>' },
+      { id: 'cloze', title: 'Пропуски в контексте', desc: 'Use of English: подстановка слов в живые фразы', bg: 'rgba(217, 119, 6, 0.13)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/></svg>' },
+      { id: 'nuances', title: 'Оттенки C2', desc: 'Синонимы, идиомы про книги, -ed/-ing, шкала эмоций', bg: 'rgba(124, 58, 237, 0.13)', color: '#7C3AED', svg: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>' },
+      { id: 'audio', title: 'На слух', desc: 'Аудио-спринт, диктант и автоплеер в дорогу', bg: 'rgba(14, 116, 144, 0.13)', color: '#0E7490', svg: '<svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>' },
+      { id: 'speak', title: 'Вывод в речь', desc: 'Мини-истории из 3–5 слов письменно и на таймер', bg: 'rgba(225, 29, 72, 0.12)', color: '#E11D48', svg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>' }
+    ];
 
     root.innerHTML = `
-      <div class="hero-card">
-        <div>
-          <span class="badge primary">Твои 6 словарей · уровень B2–C2</span>
-          <h1 style="margin:8px 0 4px; font-size:26px; letter-spacing:-0.025em;">Добро пожаловать в LexiLab</h1>
-          <p style="margin:0; color:var(--text-muted); font-size:14px;">
-            ${overall.due > 0
-              ? `К повторению сегодня готово <strong>${overall.due}</strong> слов (плюс ${overall.fresh} новых).`
-              : `На сегодня долгов нет — можно взять свежую порцию из ${overall.fresh} новых слов.`}
-          </p>
-          <div class="hero-stats">
-            <div class="stat-box"><strong>${overall.total}</strong><span>всего слов</span></div>
-            <div class="stat-box"><strong>${overall.mastered}</strong><span>выучено</span></div>
-            <div class="stat-box"><strong>${today}</strong><span>повторений сегодня</span></div>
-            <div class="stat-box"><strong>${streak} дн.</strong><span>серия</span></div>
+      <section class="home-hero">
+        <div class="hero-left">
+          <button class="goal-ring-btn" id="homeGoalBtn" title="Нажми, чтобы изменить цель дня (10 / 20 / 30 / 50)">
+            <svg class="goal-ring-svg" viewBox="0 0 72 72">
+              <circle class="goal-ring-bg" cx="36" cy="36" r="30" />
+              <circle class="goal-ring-fg ${goal.today >= goal.goal ? 'done' : ''}" id="homeGoalFg" cx="36" cy="36" r="30"
+                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset}" />
+            </svg>
+            <div class="goal-ring-label">
+              <strong id="homeGoalToday">${goal.today}</strong>
+              <small id="homeGoalTarget">/ ${goal.goal}</small>
+            </div>
+          </button>
+
+          <div class="hero-copy">
+            <h1>Сегодня в фокусе</h1>
+            <p>
+              ${overall.due > 0
+                ? `К повторению: <strong>${overall.due}</strong> слов (и ${overall.fresh} новых).`
+                : `Долгов нет — в запасе <strong>${overall.fresh}</strong> новых слов.`}
+            </p>
+            <div class="hero-inline-stats">
+              <span>Всего: <strong>${overall.total}</strong></span>
+              <span>Выучено: <strong>${overall.mastered}</strong></span>
+              <span>Серия: <strong>${streak} дн.</strong></span>
+            </div>
           </div>
         </div>
-        <div style="display:flex; flex-direction:column; gap:8px; min-width:200px;">
-          <button class="btn primary lg" id="heroStartSRS">Учить карточки SRS</button>
-          ${fixCount > 0 ? `<button class="btn sm subtle" id="heroFixes">Разобрать поправки (${fixCount})</button>` : ''}
+
+        <div class="hero-cta-col">
+          <button class="btn primary lg" id="heroStartSRS">
+            Карточки SRS${overall.due > 0 ? ` (${overall.due})` : ''}
+          </button>
+          <button class="btn tinted" id="heroStartSprint">⚡ Быстрый спринт</button>
+          ${fixCount > 0 ? `<button class="btn sm subtle" id="heroFixes">Поправки из заметок (${fixCount})</button>` : ''}
         </div>
-      </div>
+      </section>
 
-      <div class="section-label">5 режимов тренировки</div>
-      <div class="modes-grid">
-        <button class="mode-tile" data-go="flashcards">
-          <span class="mode-tile-num">01 · SRS</span>
-          <strong>Карточки</strong>
-          <span>Интервальное повторение EN↔RU, IPA, примеры и озвучка</span>
-        </button>
-        <button class="mode-tile" data-go="cloze">
-          <span class="mode-tile-num">02 · КОНТЕКСТ</span>
-          <strong>Пропуски</strong>
-          <span>Use of English: впиши или выбери слово в живой фразе</span>
-        </button>
-        <button class="mode-tile" data-go="nuances">
-          <span class="mode-tile-num">03 · C2</span>
-          <strong>Оттенки и идиомы</strong>
-          <span>Синонимы, идиомы про книги, -ed/-ing, шкала эмоций, лаба</span>
-        </button>
-        <button class="mode-tile" data-go="audio">
-          <span class="mode-tile-num">04 · АУДИО</span>
-          <strong>На слух</strong>
-          <span>Аудио-спринт, диктант и пассивный плеер в дорогу</span>
-        </button>
-        <button class="mode-tile" data-go="speak">
-          <span class="mode-tile-num">05 · АКТИВ</span>
-          <strong>В речь</strong>
-          <span>Собери мини-историю из 3–5 слов письменно или устно</span>
-        </button>
-      </div>
+      <section class="warmup-card" id="warmupCard"></section>
 
-      <div class="section-label">Твои колоды (${decks.length})</div>
-      <div class="decks-grid">
+      <div class="section-head">
+        <p class="section-label">Режимы тренировки</p>
+      </div>
+      <section class="mode-pills-grid">
+        ${modes.map((m) => `
+          <button class="mode-tile" data-go="${m.id}">
+            <div class="mode-icon" style="background:${m.bg}; color:${m.color};">${m.svg}</div>
+            <div class="mode-tile-body">
+              <strong>${m.title}</strong>
+              <span>${m.desc}</span>
+            </div>
+          </button>
+        `).join('')}
+      </section>
+
+      <div class="section-head">
+        <p class="section-label">Учебные колоды (${decks.length})</p>
+      </div>
+      <section class="decks-grid">
         ${decks.map((d) => {
           const st = Store.getDeckStats(d.id);
+          const acc = d.accent || '#4255FF';
           return `
             <div class="deck-card">
               <div class="deck-card-top">
-                <div class="deck-dot" style="background:${esc(d.accent || '#0F6B5E')}"></div>
+                <div class="deck-icon-box" style="background:${hexToRgba(acc, 0.12)}; color:${esc(acc)};">
+                  ${getDeckIconSvg(d.icon)}
+                </div>
                 <div class="deck-title-wrap">
                   <h3>${esc(d.title)}</h3>
                   <small>${esc(d.source || 'Пользовательская колода')}</small>
                 </div>
-                <span class="badge ${st.due > 0 ? 'amber' : ''}">${st.due > 0 ? `${st.due} к повт.` : `${st.total} слов`}</span>
+                <span class="badge ${st.due > 0 ? 'amber' : ''}">${st.due > 0 ? `${st.due} к повт.` : `${st.total}`}</span>
               </div>
               <p class="deck-desc">${esc(d.desc || '')}</p>
-              <div class="progress-bar"><div class="progress-fill" style="width:${st.pct}%; background:${esc(d.accent || '#0F6B5E')}"></div></div>
+              <div class="progress-bar"><div class="progress-fill" style="width:${st.pct}%; background:${esc(acc)}"></div></div>
               <div class="deck-meta">
-                <span>Освоено: ${st.pct}% (${st.mastered}/${st.total})</span>
+                <span>Освоено ${st.pct}% (${st.mastered}/${st.total})</span>
                 <span>Новых: ${st.fresh}</span>
               </div>
               <div class="deck-actions">
-                <button class="btn sm primary" data-deckstart="${esc(d.id)}" data-mode="flashcards">Карточки</button>
+                <button class="btn sm primary" data-deckstart="${esc(d.id)}" data-mode="flashcards">Учить</button>
+                <button class="btn sm tinted" data-deckstart="${esc(d.id)}" data-mode="sprint">Спринт</button>
                 <button class="btn sm subtle" data-deckstart="${esc(d.id)}" data-mode="cloze">Пропуски</button>
-                <button class="btn sm subtle" data-deckstart="${esc(d.id)}" data-mode="audio">На слух</button>
               </div>
             </div>
           `;
         }).join('')}
-      </div>
+      </section>
     `;
 
+    renderWarmupInner(root.querySelector('#warmupCard'));
+
+    root.querySelector('#homeGoalBtn')?.addEventListener('click', () => {
+      const steps = [10, 20, 30, 50];
+      const cur = Number(Store.getState().prefs.dailyGoal) || 20;
+      const next = steps[(steps.indexOf(cur) + 1) % steps.length];
+      Store.setPref('dailyGoal', next);
+      updateHomeGoalRing();
+      toast(`Цель дня: ${next} повторений`);
+    });
+
     root.querySelector('#heroStartSRS')?.addEventListener('click', () => navigate('flashcards', { deck: 'all' }));
+    root.querySelector('#heroStartSprint')?.addEventListener('click', () => navigate('sprint', { deck: 'all' }));
     root.querySelector('#heroFixes')?.addEventListener('click', () => {
       dictFilter.deck = 'all';
       dictFilter.status = 'fixes';
@@ -225,39 +435,35 @@
   }
 
   // =========================================================================
-  // VIEW: MOBILE MODES HUB
+  // VIEW: MODES HUB
   // =========================================================================
   function renderModesHub(root) {
+    const items = [
+      { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта ответа в духе Freerice: комбо-серии, автопереход и озвучка', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+      { id: 'flashcards', title: 'Карточки SRS (SM-2)', desc: '3D-карточки как в Quizlet, интервалы повторения, свайпы и ввод с клавиатуры', bg: 'rgba(16, 185, 129, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>' },
+      { id: 'cloze', title: 'Пропуски в контексте', desc: 'Use of English: подставляй слова, фразовые глаголы и предлоги в предложения', bg: 'rgba(217, 119, 6, 0.13)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/></svg>' },
+      { id: 'nuances', title: 'Оттенки C2 и идиомы', desc: 'Пары синонимов, идиомы про книги, -ed/-ing, шкалы эмоций и ловушки из лабы', bg: 'rgba(124, 58, 237, 0.13)', color: '#7C3AED', svg: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>' },
+      { id: 'audio', title: 'На слух и автоплеер', desc: 'Аудио-спринт, диктант правописания и пассивный плеер в дорогу', bg: 'rgba(14, 116, 144, 0.13)', color: '#0E7490', svg: '<svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>' },
+      { id: 'speak', title: 'Вывод в речь', desc: 'Мини-истории из 3–5 слов с автоподсветкой или таймером на 60 секунд', bg: 'rgba(225, 29, 72, 0.12)', color: '#E11D48', svg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>' }
+    ];
+
     root.innerHTML = `
       <div class="page-head">
-        <div><h1>Выбор режима тренировки</h1><p>Все 5 тренажёров под разные задачи</p></div>
+        <div>
+          <h1>Выбор режима</h1>
+          <p>6 тренажёров под любую задачу — от 1-минутного спринта до C2-оттенков</p>
+        </div>
       </div>
-      <div class="modes-grid" style="grid-template-columns:1fr;">
-        <button class="mode-tile" data-go="flashcards">
-          <span class="mode-tile-num">01 · ИНТЕРВАЛЬНОЕ ПОВТОРЕНИЕ</span>
-          <strong>Карточки SRS (SM-2)</strong>
-          <span>Очередь дня, переключение EN→RU и RU→EN, ввод с клавиатуры, примеры и озвучка.</span>
-        </button>
-        <button class="mode-tile" data-go="cloze">
-          <span class="mode-tile-num">02 · USE OF ENGLISH</span>
-          <strong>Пропуски в контексте</strong>
-          <span>Вставляй слова, фразовые глаголы и предлоги в реальные предложения (4 варианта или ввод).</span>
-        </button>
-        <button class="mode-tile" data-go="nuances">
-          <span class="mode-tile-num">03 · УРОВЕНЬ C2</span>
-          <strong>Оттенки, синонимы и идиомы</strong>
-          <span>Пары наречий, идиомы про книги, -ed/-ing, шкалы силы эмоций и ловушки из лабы и заметок.</span>
-        </button>
-        <button class="mode-tile" data-go="audio">
-          <span class="mode-tile-num">04 · НАУШНИКИ / В ДОРОГЕ</span>
-          <strong>Аудио-спринт и плеер</strong>
-          <span>Быстрый выбор перевода на слух, диктант правописания и пассивный автоплеер в дорогу.</span>
-        </button>
-        <button class="mode-tile" data-go="speak">
-          <span class="mode-tile-num">05 · АКТИВНЫЙ ЗАПАС</span>
-          <strong>Вывод в речь (мини-история)</strong>
-          <span>Составляй короткие истории из 3–5 слов с автопроверкой или таймером на 60 секунд.</span>
-        </button>
+      <div class="mode-pills-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
+        ${items.map((m) => `
+          <button class="mode-tile" data-go="${m.id}">
+            <div class="mode-icon" style="background:${m.bg}; color:${m.color};">${m.svg}</div>
+            <div class="mode-tile-body">
+              <strong>${m.title}</strong>
+              <span>${m.desc}</span>
+            </div>
+          </button>
+        `).join('')}
       </div>
     `;
     root.querySelectorAll('[data-go]').forEach((b) => {
@@ -266,109 +472,148 @@
   }
 
   // =========================================================================
-  // VIEW: DICTIONARY BROWSER & EDITOR
+  // VIEW: DICTIONARY BROWSER & EDITOR (Fixed focus-preserving live search)
   // =========================================================================
-  function renderDictionary(root) {
-    const decks = Store.getAllDecks();
+  function getFilteredDictCards() {
     const all = Store.getAllCards();
     const q = dictFilter.q.trim().toLowerCase();
+    return {
+      total: all.length,
+      items: all.filter((c) => {
+        if (dictFilter.deck !== 'all' && c.deck !== dictFilter.deck) return false;
+        const st = Store.getCardStatus(c.id);
+        if (dictFilter.status === 'fixes' && !c.fix) return false;
+        if (['new', 'learning', 'hard', 'mastered'].includes(dictFilter.status) && st !== dictFilter.status) return false;
+        if (q) {
+          const hay = `${c.en} ${c.ru} ${c.section || ''} ${c.note || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+    };
+  }
 
-    const filtered = all.filter((c) => {
-      if (dictFilter.deck !== 'all' && c.deck !== dictFilter.deck) return false;
-      const st = Store.getCardStatus(c.id);
-      if (dictFilter.status === 'fixes' && !c.fix) return false;
-      if (['new', 'learning', 'hard', 'mastered'].includes(dictFilter.status) && st !== dictFilter.status) return false;
-      if (q) {
-        const hay = `${c.en} ${c.ru} ${c.section || ''} ${c.note || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+  function updateDictionaryList(root) {
+    const listEl = root.querySelector('#dictList');
+    const countEl = root.querySelector('#dictCount');
+    const clearBtn = root.querySelector('#dictSearchClear');
+    if (!listEl) return;
+
+    const { items, total } = getFilteredDictCards();
+    if (countEl) countEl.textContent = `${items.length} из ${total}`;
+    if (clearBtn) clearBtn.classList.toggle('hidden', !dictFilter.q);
 
     const statusName = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено' };
     const statusCls = { new: '', learning: 'primary', hard: 'danger', mastered: 'success' };
 
-    root.innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1>Словарь (${filtered.length} из ${all.length})</h1>
-          <p>Поиск, озвучка, правка заметок и добавление новых слов</p>
-        </div>
-        <button class="btn primary sm" id="dictAddBtn">+ Добавить слово</button>
-      </div>
-
-      <div class="dict-controls">
-        <input class="text-input" id="dictSearch" placeholder="Поиск по английскому или русскому..." value="${esc(dictFilter.q)}" />
-        <select class="text-input" id="dictDeckSel" style="flex:0 1 200px;">
-          <option value="all">Все колоды</option>
-          ${decks.map((d) => `<option value="${esc(d.id)}" ${dictFilter.deck === d.id ? 'selected' : ''}>${esc(d.title)}</option>`).join('')}
-        </select>
-        <select class="text-input" id="dictStatusSel" style="flex:0 1 180px;">
-          <option value="all" ${dictFilter.status === 'all' ? 'selected' : ''}>Все статусы</option>
-          <option value="fixes" ${dictFilter.status === 'fixes' ? 'selected' : ''}>Поправки из заметок</option>
-          <option value="hard" ${dictFilter.status === 'hard' ? 'selected' : ''}>Сложные</option>
-          <option value="learning" ${dictFilter.status === 'learning' ? 'selected' : ''}>В работе</option>
-          <option value="new" ${dictFilter.status === 'new' ? 'selected' : ''}>Новые</option>
-          <option value="mastered" ${dictFilter.status === 'mastered' ? 'selected' : ''}>Выученные</option>
-        </select>
-      </div>
-
-      <div class="dict-list">
-        ${filtered.length ? filtered.map((c) => {
-          const st = Store.getCardStatus(c.id);
-          return `
-            <div class="dict-row">
-              <div class="dict-main">
-                <div class="dict-head">
-                  <strong>${esc(c.en)}</strong>
-                  ${c.ipa ? `<span class="dict-ipa">${esc(c.ipa)}</span>` : ''}
-                  <span class="badge ${statusCls[st]}">${statusName[st]}</span>
-                  ${c.fix ? '<span class="badge amber">Поправка</span>' : ''}
-                </div>
-                <div class="dict-ru">${esc(c.ru)}</div>
-                ${c.example ? `<div class="dict-ex">${esc(c.example)}</div>` : ''}
-                ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
-              </div>
-              <div class="dict-actions">
-                <button class="icon-btn sm" data-speak="${esc(c.en)}" title="Озвучить">
-                  <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-                </button>
-                <button class="icon-btn sm" data-edit="${esc(c.id)}" title="Редактировать">
-                  <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
-                </button>
-              </div>
+    listEl.innerHTML = items.length ? items.map((c) => {
+      const st = Store.getCardStatus(c.id);
+      return `
+        <div class="dict-row">
+          <span class="dict-status-dot ${st}" title="${statusName[st]}"></span>
+          <div class="dict-main">
+            <div class="dict-head">
+              <strong>${esc(c.en)}</strong>
+              ${c.ipa ? `<span class="dict-ipa">${esc(c.ipa)}</span>` : ''}
+              <span class="badge ${statusCls[st]}">${statusName[st]}</span>
+              ${c.fix ? '<span class="badge amber">Поправка</span>' : ''}
             </div>
-          `;
-        }).join('') : '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>'}
-      </div>
-    `;
+            <div class="dict-ru">${esc(c.ru)}</div>
+            ${c.example ? `<div class="dict-ex">${esc(c.example)}</div>` : ''}
+            ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
+          </div>
+          <div class="dict-actions">
+            <button class="icon-btn sm" data-speak="${esc(c.en)}" title="Озвучить">
+              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+            </button>
+            <button class="icon-btn sm" data-edit="${esc(c.id)}" title="Редактировать">
+              <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+            </button>
+          </div>
+        </div>
+      `;
+    }).join('') : '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>';
 
-    const search = root.querySelector('#dictSearch');
-    search?.addEventListener('input', () => {
-      dictFilter.q = search.value;
-      const pos = search.selectionStart;
-      renderDictionary(root);
-      const nextSearch = root.querySelector('#dictSearch');
-      if (nextSearch) { nextSearch.focus(); nextSearch.setSelectionRange(pos, pos); }
-    });
-    root.querySelector('#dictDeckSel')?.addEventListener('change', (e) => {
-      dictFilter.deck = e.target.value;
-      renderDictionary(root);
-    });
-    root.querySelector('#dictStatusSel')?.addEventListener('change', (e) => {
-      dictFilter.status = e.target.value;
-      renderDictionary(root);
-    });
-    root.querySelector('#dictAddBtn')?.addEventListener('click', () => openCardModal(null));
-    root.querySelectorAll('[data-speak]').forEach((b) => {
+    listEl.querySelectorAll('[data-speak]').forEach((b) => {
       b.addEventListener('click', () => Speech.speak(b.dataset.speak));
     });
-    root.querySelectorAll('[data-edit]').forEach((b) => {
+    listEl.querySelectorAll('[data-edit]').forEach((b) => {
       b.addEventListener('click', () => {
         const card = Store.getAllCards().find((x) => x.id === b.dataset.edit);
         if (card) openCardModal(card);
       });
     });
+  }
+
+  function renderDictionary(root) {
+    const decks = Store.getAllDecks();
+    const statuses = [
+      { id: 'all', label: 'Все' },
+      { id: 'learning', label: 'В работе' },
+      { id: 'new', label: 'Новые' },
+      { id: 'hard', label: 'Сложные' },
+      { id: 'mastered', label: 'Выучено' },
+      { id: 'fixes', label: 'Поправки' }
+    ];
+
+    root.innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1>Словарь <span id="dictCount" style="font-size:16px; font-weight:600; color:var(--text-soft);"></span></h1>
+          <p>Поиск, озвучка, заметки и добавление своих слов</p>
+        </div>
+        <button class="btn primary sm" id="dictAddBtn">+ Добавить слово</button>
+      </div>
+
+      <div class="dict-toolbar">
+        <div class="dict-search-row">
+          <div class="search-box">
+            <svg class="search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="dictSearch" placeholder="Поиск по английскому, переводу или заметке..." value="${esc(dictFilter.q)}" autocomplete="off" />
+            <button type="button" class="search-clear ${dictFilter.q ? '' : 'hidden'}" id="dictSearchClear" aria-label="Очистить поиск">×</button>
+          </div>
+          <select class="text-input" id="dictDeckSel" style="flex:0 1 210px; border-radius:99px;">
+            <option value="all">Все колоды</option>
+            ${decks.map((d) => `<option value="${esc(d.id)}" ${dictFilter.deck === d.id ? 'selected' : ''}>${esc(d.title)}</option>`).join('')}
+          </select>
+        </div>
+
+        <div class="dict-filter-pills" id="dictStatusPills">
+          ${statuses.map((s) => `
+            <button class="filter-pill ${dictFilter.status === s.id ? 'active' : ''}" data-dstatus="${s.id}">${s.label}</button>
+          `).join('')}
+        </div>
+      </div>
+
+      <div class="dict-list" id="dictList"></div>
+    `;
+
+    updateDictionaryList(root);
+
+    const search = root.querySelector('#dictSearch');
+    search?.addEventListener('input', () => {
+      dictFilter.q = search.value;
+      updateDictionaryList(root);
+    });
+    root.querySelector('#dictSearchClear')?.addEventListener('click', () => {
+      dictFilter.q = '';
+      if (search) { search.value = ''; search.focus(); }
+      updateDictionaryList(root);
+    });
+    root.querySelector('#dictDeckSel')?.addEventListener('change', (e) => {
+      dictFilter.deck = e.target.value;
+      updateDictionaryList(root);
+    });
+    root.querySelectorAll('#dictStatusPills .filter-pill').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        dictFilter.status = btn.dataset.dstatus;
+        root.querySelectorAll('#dictStatusPills .filter-pill').forEach((b) => {
+          b.classList.toggle('active', b.dataset.dstatus === dictFilter.status);
+        });
+        updateDictionaryList(root);
+      });
+    });
+    root.querySelector('#dictAddBtn')?.addEventListener('click', () => openCardModal(null));
   }
 
   function openCardModal(card) {
@@ -468,37 +713,36 @@
   function renderSyncAndImport(root) {
     const decks = Store.getAllDecks();
     const gist = Store.getState().gist || {};
+    const gistOpen = Boolean(gist.token || gist.gistId);
 
     root.innerHTML = `
       <div class="page-head">
         <div>
-          <h1>Импорт .docx и синхронизация</h1>
-          <p>Пополняй словарь прямо из Word-файлов без бэкенда и переноси прогресс между ноутом и телефоном</p>
+          <h1>Импорт и синхронизация</h1>
+          <p>Пополняй словарь из файлов Word (.docx) и переноси прогресс между устройствами</p>
         </div>
       </div>
 
-      <!-- 1. DOCX Importer -->
-      <div class="card" style="margin-bottom:16px;">
-        <h3 style="margin:0 0 6px;">1. Импорт из Word (.docx) прямо в браузере</h3>
+      <div class="card" style="margin-bottom:14px;">
+        <h3 style="margin:0 0 6px;">Импорт из Word (.docx)</h3>
         <p style="margin:0 0 14px; font-size:13.5px; color:var(--text-muted);">
-          Понимает таблицы (как <em>Hawking_vocabulary.docx</em>), списки <code>слово — перевод</code> (как <em>Proficiency</em> / <em>Track 07</em>) и пометки в скобках прямо внутри текстов (<em>By bending.docx</em>, <em>Ultra marathon.docx</em> и т.п. — с сохранением предложения-примера!). Дубликаты пропускаются автоматически.
+          Распознаёт таблицы, списки <code>слово — перевод</code> и переводы в скобках внутри текста с сохранением примера. Дубликаты пропускаются автоматически.
         </p>
 
         <div class="dropzone" id="docxDropzone">
           <input type="file" id="docxFileInput" accept=".docx" class="hidden" />
           <svg viewBox="0 0 24 24" style="width:32px; height:32px; color:var(--primary); margin-bottom:6px;"><path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <div><strong>Перетащи .docx сюда</strong> или нажми, чтобы выбрать файл</div>
-          <small style="color:var(--text-soft);">Обрабатывается локально на устройстве — никуда не отправляется</small>
+          <div><strong>Перетащи .docx сюда</strong> или нажми для выбора файла</div>
+          <small style="color:var(--text-soft);">Обрабатывается локально в браузере — ничего не уходит на сервер</small>
         </div>
 
         ${pendingImport ? renderImportPreviewHtml(pendingImport, decks) : ''}
       </div>
 
-      <!-- 2. JSON Backup -->
-      <div class="card" style="margin-bottom:16px;">
-        <h3 style="margin:0 0 6px;">2. Быстрый бэкап прогресса (JSON)</h3>
+      <div class="card" style="margin-bottom:14px;">
+        <h3 style="margin:0 0 6px;">Локальный бэкап (JSON)</h3>
         <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-muted);">
-          Сохраняет всю историю повторений SRS, добавленные из .docx слова и журнал мини-историй.
+          Сохраняет всю историю SRS, импортированные слова и журнал историй в один файл.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <button class="btn primary sm" id="btnExportJson">Скачать бэкап (.json)</button>
@@ -507,27 +751,33 @@
         </div>
       </div>
 
-      <!-- 3. Optional GitHub Gist Sync -->
       <div class="card">
-        <h3 style="margin:0 0 6px;">3. Синхронизация между ноутбуком и Fold 7 (через приватный GitHub Gist)</h3>
-        <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-muted);">
-          Опционально: создай классический или fine-grained GitHub Token с правом <code>gist</code>, вставь сюда один раз — и сможешь синхронизировать прогресс в 1 клик. Токен хранится только в локальной памяти твоего браузера.
-        </p>
-        <div class="form-grid">
-          <div class="field">
-            <label>GitHub Token (право gist)</label>
-            <input type="password" id="gistToken" value="${esc(gist.token || '')}" placeholder="ghp_..." autocomplete="off" />
+        <details class="sync-details" ${gistOpen ? 'open' : ''}>
+          <summary>
+            <span>Синхронизация через приватный GitHub Gist</span>
+            <span class="badge">${gist.gistId ? 'Подключено' : 'Опционально'}</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-muted);">
+              Вставь личный GitHub Token с правом <code>gist</code>, чтобы переносить прогресс между ноутбуком и Fold 7 в один клик. Токен хранится только локально в браузере.
+            </p>
+            <div class="form-grid">
+              <div class="field">
+                <label>GitHub Token (право gist)</label>
+                <input type="password" id="gistToken" value="${esc(gist.token || '')}" placeholder="ghp_..." autocomplete="off" />
+              </div>
+              <div class="field">
+                <label>Gist ID (при первом Push создастся сам)</label>
+                <input type="text" id="gistId" value="${esc(gist.gistId || '')}" placeholder="автосоздаётся при первой отправке" />
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                <button class="btn primary sm" id="btnGistPush">Отправить (Push)</button>
+                <button class="btn sm" id="btnGistPull">Забрать (Pull)</button>
+                ${gist.lastSync ? `<small style="color:var(--text-soft);">Синхр.: ${new Date(gist.lastSync).toLocaleString('ru-RU')}</small>` : ''}
+              </div>
+            </div>
           </div>
-          <div class="field">
-            <label>Gist ID (оставь пустым при первой отправке — создастся сам, потом скопируй его на второе устройство)</label>
-            <input type="text" id="gistId" value="${esc(gist.gistId || '')}" placeholder="автосоздаётся при первой отправке" />
-          </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-            <button class="btn primary sm" id="btnGistPush">Отправить в облако (Push)</button>
-            <button class="btn sm" id="btnGistPull">Забрать из облака (Pull)</button>
-            ${gist.lastSync ? `<small style="color:var(--text-soft);">Последний sync: ${new Date(gist.lastSync).toLocaleString('ru-RU')}</small>` : ''}
-          </div>
-        </div>
+        </details>
       </div>
     `;
 
@@ -599,7 +849,8 @@
             short: title.slice(0, 14),
             source: pendingImport.fileName,
             desc: `Импортировано из ${pendingImport.fileName}`,
-            accent: '#0E7490'
+            accent: '#4255FF',
+            icon: 'bookmark'
           };
         }
         const added = Store.addCustomCards(chosen.map((x) => ({ ...x, deck: deckId })), newDeckObj);
@@ -682,7 +933,7 @@
           <span class="badge primary">Новых: ${newCount} из ${imp.items.length}</span>
         </div>
 
-        <div class="dict-controls" style="margin-top:10px;">
+        <div class="dict-search-row" style="margin-top:10px;">
           <select class="text-input" id="impDeckSel">
             <option value="__new__" ${imp.targetDeck === '__new__' ? 'selected' : ''}>+ Создать новую колоду</option>
             ${decks.map((d) => `<option value="${esc(d.id)}" ${imp.targetDeck === d.id ? 'selected' : ''}>Добавить в: ${esc(d.title)}</option>`).join('')}
@@ -719,30 +970,67 @@
     applyThemeAndAccent();
     Store.subscribe(() => updateGlobalBadges());
 
-    // Navigation clicks
+    // Browse navigation
     document.querySelectorAll('[data-view]').forEach((el) => {
       el.addEventListener('click', () => navigate(el.dataset.view));
     });
+    document.getElementById('topStreakChip')?.addEventListener('click', () => navigate('flashcards'));
+
+    // Study focus header controls
+    document.getElementById('studyExitBtn')?.addEventListener('click', () => navigate('home'));
+    document.getElementById('studyDeckSelect')?.addEventListener('change', (e) => {
+      Store.setPref('selectedDeck', e.target.value);
+      renderCurrentView(true);
+    });
+    document.querySelectorAll('#studyModeTabs .study-tab').forEach((tab) => {
+      tab.addEventListener('click', () => navigate(tab.dataset.mode));
+    });
+
+    const settingsBtn = document.getElementById('studySettingsBtn');
+    const settingsPop = document.getElementById('studySettingsPopover');
+    settingsBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!settingsPop) return;
+      const willOpen = settingsPop.classList.contains('hidden');
+      settingsPop.classList.toggle('hidden', !willOpen);
+      settingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    document.addEventListener('click', (e) => {
+      if (!settingsPop || settingsPop.classList.contains('hidden')) return;
+      if (!settingsPop.contains(e.target) && e.target !== settingsBtn && !settingsBtn.contains(e.target)) {
+        closeSettingsPopover();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        closeSettingsPopover();
+        closeModal();
+      }
+    });
+
+    // Sound FX toggle
+    document.getElementById('fxToggle')?.addEventListener('click', () => {
+      const cur = Store.getState().prefs.soundFx !== false;
+      Store.setPref('soundFx', !cur);
+      applyThemeAndAccent();
+      toast(!cur ? 'Микрозвуки включены' : 'Микрозвуки выключены');
+    });
 
     // Theme toggle
-    const toggleTheme = () => {
+    document.getElementById('themeToggle')?.addEventListener('click', () => {
       const cur = Store.getState().prefs.theme;
       Store.setPref('theme', cur === 'dark' ? 'light' : 'dark');
       applyThemeAndAccent();
-    };
-    document.getElementById('themeToggleSide')?.addEventListener('click', toggleTheme);
-    document.getElementById('themeToggleMob')?.addEventListener('click', toggleTheme);
+    });
 
     // Accent toggle (UK / US)
-    const toggleAccent = () => {
+    document.getElementById('accentToggle')?.addEventListener('click', () => {
       const cur = Store.getState().prefs.accent;
       const next = cur === 'en-GB' ? 'en-US' : 'en-GB';
       Store.setPref('accent', next);
       applyThemeAndAccent();
       toast(`Озвучка: ${next === 'en-GB' ? 'британский (UK)' : 'американский (US)'}`);
-    };
-    document.getElementById('accentToggleSide')?.addEventListener('click', toggleAccent);
-    document.getElementById('accentToggleMob')?.addEventListener('click', toggleAccent);
+    });
 
     // Modal close
     document.getElementById('modalClose')?.addEventListener('click', closeModal);
@@ -758,6 +1046,6 @@
     navigate('home');
   }
 
-  window.App = { navigate, toast };
+  window.App = { navigate, toast, updateStudyChrome };
   document.addEventListener('DOMContentLoaded', init);
 })();

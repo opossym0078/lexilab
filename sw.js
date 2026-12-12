@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lexilab-v1.0.0';
+const CACHE_NAME = 'lexilab-v2.0.0';
 const ASSETS = [
   './',
   './index.html',
@@ -31,25 +31,22 @@ self.addEventListener('activate', (event) => {
   self.clients.claim();
 });
 
+// Network-first with cache fallback for same-origin assets so GitHub Pages updates appear immediately
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  // Don't intercept external API requests (e.g., GitHub Gist sync)
   if (url.origin !== self.location.origin) return;
 
   event.respondWith(
-    caches.match(req).then((cached) => {
-      const networkFetch = fetch(req)
-        .then((res) => {
-          if (res && res.status === 200) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || networkFetch;
-    })
+    fetch(req)
+      .then((res) => {
+        if (res && res.status === 200) {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+        }
+        return res;
+      })
+      .catch(() => caches.match(req))
   );
 });

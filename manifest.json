@@ -1,12 +1,12 @@
 {
   "name": "LexiLab — Личный тренажёр английского",
   "short_name": "LexiLab",
-  "description": "Интервальное повторение, контекстные пропуски, C2-оттенки, аудио-спринт и вывод лексики в речь",
+  "description": "Быстрый спринт, 3D-карточки SRS, контекстные пропуски, C2-оттенки, аудио-спринт и вывод лексики в речь",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#FAF9F5",
-  "theme_color": "#0F6B5E",
+  "background_color": "#F6F8FC",
+  "theme_color": "#4255FF",
   "orientation": "any",
   "icons": [
     {
