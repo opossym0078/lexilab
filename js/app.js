@@ -5,6 +5,8 @@
   let currentView = 'home';
   const dictFilter = { q: '', deck: 'all', status: 'all' };
   let pendingImport = null;
+  let pendingApkDeepLink = '';
+  let qrScannerCleanup = null;
 
   const TRAINING_VIEWS = new Set(['sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
 
@@ -97,6 +99,39 @@
     const fxOn = prefs.soundFx !== false;
     document.getElementById('fxIconOn')?.classList.toggle('hidden', !fxOn);
     document.getElementById('fxIconOff')?.classList.toggle('hidden', fxOn);
+
+    if (window.LexiLabApp && typeof window.LexiLabApp.setDark === 'function') {
+      try { window.LexiLabApp.setDark(prefs.theme === 'dark'); } catch (_) {}
+    }
+  }
+
+  function updateSyncIndicator() {
+    const btn = document.getElementById('topSyncBtn');
+    const dot = document.getElementById('topSyncDot');
+    if (!btn || !dot) return;
+
+    const gist = Store.getState().gist || {};
+    const status = Store.getSyncStatus ? Store.getSyncStatus() : { state: 'idle', error: '' };
+    dot.classList.remove('connected', 'syncing', 'error');
+    btn.classList.remove('is-syncing');
+
+    if (!gist.token) {
+      btn.title = 'Синхронизация не подключена (нажми для настройки)';
+      return;
+    }
+
+    if (status.state === 'syncing') {
+      dot.classList.add('syncing');
+      btn.classList.add('is-syncing');
+      btn.title = 'Синхронизирую прогресс...';
+    } else if (status.state === 'error' || status.state === 'offline') {
+      dot.classList.add('error');
+      btn.title = status.error ? `Синхронизация: ${status.error}` : 'Ошибка синхронизации (нажми для повтора)';
+    } else {
+      dot.classList.add('connected');
+      const when = gist.lastSync ? new Date(gist.lastSync).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : 'подключено';
+      btn.title = `Синхронизация: ${when} (нажми, чтобы обновить)`;
+    }
   }
 
   function updateGlobalBadges() {
@@ -833,8 +868,133 @@
     });
   }
 
+  function stopQrScanner() {
+    if (qrScannerCleanup) {
+      try { qrScannerCleanup(); } catch (_) {}
+      qrScannerCleanup = null;
+    }
+  }
+
   function closeModal() {
+    stopQrScanner();
     document.getElementById('modalBackdrop')?.classList.add('hidden');
+  }
+
+  async function handlePairingCode(raw, { fromUrl = false } = {}) {
+    const { token, gistId } = Store.decodePairingCode(raw);
+    Store.setGistConfig({ token, gistId, autoSync: true });
+    if (fromUrl && /android/i.test(navigator.userAgent) && !window.LexiLabApp) {
+      pendingApkDeepLink = `lexilab://pair#${Store.encodePairingCode(token, gistId)}`;
+    }
+    toast('Подключаю синхронизацию...');
+    await Store.syncGist('sync');
+    applyThemeAndAccent();
+    updateSyncIndicator();
+    if (pendingApkDeepLink) navigate('sync');
+    else renderCurrentView(false);
+    toast('Синхронизация подключена!');
+  }
+
+  function handleBack() {
+    const mb = document.getElementById('modalBackdrop');
+    if (mb && !mb.classList.contains('hidden')) {
+      closeModal();
+      return true;
+    }
+    const pop = document.getElementById('studySettingsPopover');
+    if (pop && !pop.classList.contains('hidden')) {
+      closeSettingsPopover();
+      return true;
+    }
+    if (currentView !== 'home') {
+      navigate('home');
+      return true;
+    }
+    return false;
+  }
+
+  async function openQrScannerModal() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      toast('Камера недоступна — вставь код LL1:... вручную');
+      return;
+    }
+    if (typeof window.BarcodeDetector !== 'function') {
+      toast('Встроенный сканер не поддерживается — отсканируй камерой телефона или вставь код LL1:...');
+      return;
+    }
+
+    stopQrScanner();
+    const backdrop = document.getElementById('modalBackdrop');
+    const title = document.getElementById('modalTitle');
+    const body = document.getElementById('modalBody');
+    title.textContent = 'Сканировать QR-код';
+    body.innerHTML = `
+      <div class="qr-scanner-box">
+        <video class="qr-video" id="qrVideo" autoplay playsinline muted></video>
+        <div class="qr-reticle"></div>
+      </div>
+      <p id="qrScanHint" style="margin:12px 0 0; font-size:13px; color:var(--text-muted); text-align:center;">
+        Наведи камеру на QR-код с экрана компьютера или другого устройства
+      </p>
+    `;
+    backdrop.classList.remove('hidden');
+
+    let stream = null;
+    let timer = null;
+    let stopped = false;
+
+    qrScannerCleanup = () => {
+      stopped = true;
+      if (timer) { clearInterval(timer); timer = null; }
+      if (stream) {
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+        stream = null;
+      }
+    };
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false
+      });
+      if (stopped) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      const video = body.querySelector('#qrVideo');
+      if (!video) return;
+      video.srcObject = stream;
+      await video.play().catch(() => {});
+
+      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+      let busy = false;
+      timer = setInterval(async () => {
+        if (stopped || busy || video.readyState < 2) return;
+        busy = true;
+        try {
+          const codes = await detector.detect(video);
+          for (const item of codes || []) {
+            const val = (item.rawValue || '').trim();
+            if (!val) continue;
+            try {
+              Store.decodePairingCode(val);
+              closeModal();
+              await handlePairingCode(val);
+              return;
+            } catch (_) {
+              const hint = body.querySelector('#qrScanHint');
+              if (hint) hint.textContent = 'Это не QR-код LexiLab — наведи на код из вкладки «Импорт»';
+            }
+          }
+        } catch (_) {
+        } finally {
+          busy = false;
+        }
+      }, 220);
+    } catch (err) {
+      closeModal();
+      toast(`Нет доступа к камере: ${err.message || 'разреши камеру в настройках'}`);
+    }
   }
 
   // =========================================================================
@@ -843,14 +1003,107 @@
   function renderSyncAndImport(root) {
     const decks = Store.getAllDecks();
     const gist = Store.getState().gist || {};
-    const gistOpen = Boolean(gist.token || gist.gistId);
+    const isConnected = Boolean(gist.token);
+    const pairCode = isConnected ? Store.encodePairingCode(gist.token, gist.gistId) : '';
+    const pairUrl = isConnected ? `https://opossym0078.github.io/lexilab/#pair=${encodeURIComponent(pairCode)}` : '';
+    const tokenHelpUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=LexiLab+Sync';
+    let qrSvgHtml = '';
+    if (isConnected && window.QrCode && typeof QrCode.renderSvg === 'function') {
+      try {
+        qrSvgHtml = QrCode.renderSvg(pairUrl, { size: 196 });
+      } catch (_) {
+        qrSvgHtml = '';
+      }
+    }
 
     root.innerHTML = `
       <div class="page-head">
         <div>
-          <h1>Импорт и синхронизация</h1>
-          <p>Пополняй словарь из файлов Word (.docx) и переноси прогресс между устройствами</p>
+          <h1>Синхронизация и импорт</h1>
+          <p>Синхронизируй прогресс между ноутбуком и телефоном, добавляй слова из .docx</p>
         </div>
+      </div>
+
+      ${pendingApkDeepLink ? `
+        <div class="feedback-banner ok" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span><strong>Код получен!</strong> Если установлено приложение LexiLab на Android, передай ключ туда в один тап:</span>
+          <a class="btn primary sm" href="${esc(pendingApkDeepLink)}">Открыть в LexiLab (APK)</a>
+        </div>
+      ` : ''}
+
+      <div class="card sync-connect-card" style="margin-bottom:14px;">
+        <div class="sync-head-row">
+          <div>
+            <h3 style="margin:0 0 2px;">Синхронизация (телефон ↔ ноутбук)</h3>
+            <small style="color:var(--text-muted);">Хранится в твоём приватном GitHub Gist с умным слиянием</small>
+          </div>
+          <span class="badge ${isConnected ? 'success' : ''}">${isConnected ? 'Подключено' : 'Не подключено'}</span>
+        </div>
+
+        ${!isConnected ? `
+          <div class="sync-steps">
+            <div class="sync-step-box">
+              <div class="sync-step-num">Шаг 1 · один раз на компьютере</div>
+              <p style="margin:0 0 10px; font-size:13.5px; color:var(--text-muted);">
+                Создай токен GitHub (право <code>gist</code> уже отмечено по ссылке, нажми внизу зелёную кнопку <b>Generate token</b> и скопируй его).
+              </p>
+              <a class="btn sm tinted" href="${tokenHelpUrl}" target="_blank" rel="noopener">Создать GitHub-токен (право gist) ↗</a>
+            </div>
+            <div class="sync-step-box">
+              <div class="sync-step-num">Шаг 2 · подключение этого устройства</div>
+              <p style="margin:0 0 10px; font-size:13.5px; color:var(--text-muted);">
+                Вставь сюда токен <code>ghp_...</code> с шага 1, либо код подключения <code>LL1:...</code> с другого устройства (или отсканируй QR).
+              </p>
+              <div class="input-row">
+                <input class="text-input" type="password" id="syncCodeInput" placeholder="Токен ghp_... или код LL1:..." autocomplete="off" />
+                <button class="btn primary sm" id="btnSyncConnect">Подключить</button>
+                <button class="btn sm subtle" id="btnScanQr">Сканировать QR</button>
+              </div>
+            </div>
+          </div>
+        ` : `
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:6px;">
+            <button class="btn primary sm" id="btnGistSync">Синхронизировать сейчас</button>
+            <button class="btn sm danger" id="btnGistDisconnect">Отключить</button>
+            <label class="pop-switch" style="margin-left:auto; gap:8px;">
+              <span style="font-size:13px; color:var(--text-muted);">Автосинк</span>
+              <input type="checkbox" id="autoSyncToggle" ${gist.autoSync !== false ? 'checked' : ''} />
+            </label>
+          </div>
+          ${gist.lastSync ? `<div style="margin-top:8px; font-size:12.5px; color:var(--text-soft);">Последняя синхронизация: ${new Date(gist.lastSync).toLocaleString('ru-RU')}</div>` : ''}
+
+          <div class="qr-wrap">
+            ${qrSvgHtml ? `<div class="qr-svg-box">${qrSvgHtml}</div>` : ''}
+            <div class="qr-meta">
+              <strong>Подключить телефон или второе устройство</strong>
+              <span style="font-size:13px; color:var(--text-muted);">
+                В приложении на телефоне открой <b>Импорт → Сканировать QR</b> и наведи на этот код, либо скопируй код <code>LL1:...</code> и вставь вручную.
+              </span>
+              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
+                <button class="btn sm tinted" id="btnCopyPairCode">Скопировать код (LL1:...)</button>
+                <button class="btn sm subtle" id="btnCopyPairLink">Скопировать ссылку</button>
+              </div>
+              <small style="color:var(--text-soft);">Код содержит ключ доступа к твоему Gist — никому его не пересылай.</small>
+            </div>
+          </div>
+
+          <details class="sync-details" style="margin-top:14px;">
+            <summary style="font-size:13.5px; color:var(--text-muted);">
+              <span>Ручные настройки и принудительный Push / Pull</span>
+              <span class="badge">${gist.gistId ? `ID: ${esc(gist.gistId.slice(0, 8))}…` : 'авто'}</span>
+            </summary>
+            <div class="form-grid" style="margin-top:10px;">
+              <div class="field">
+                <label>Gist ID</label>
+                <input type="text" id="gistId" value="${esc(gist.gistId || '')}" placeholder="автоопределение по аккаунту" />
+              </div>
+              <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn sm subtle" id="btnGistPush">Перезаписать облако (Push)</button>
+                <button class="btn sm subtle" id="btnGistPull">Загрузить из облака (Pull)</button>
+              </div>
+            </div>
+          </details>
+        `}
       </div>
 
       <div class="card" style="margin-bottom:14px;">
@@ -869,45 +1122,16 @@
         ${pendingImport ? renderImportPreviewHtml(pendingImport, decks) : ''}
       </div>
 
-      <div class="card" style="margin-bottom:14px;">
+      <div class="card">
         <h3 style="margin:0 0 6px;">Локальный бэкап (JSON)</h3>
         <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-muted);">
-          Сохраняет всю историю SRS, импортированные слова и журнал историй в один файл.
+          Сохраняет всю историю SRS, знакомые слова, импортированные карточки и журнал историй в один файл.
         </p>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <button class="btn primary sm" id="btnExportJson">Скачать бэкап (.json)</button>
           <button class="btn sm" id="btnImportJsonTrigger">Загрузить из .json</button>
           <input type="file" id="jsonFileInput" accept=".json" class="hidden" />
         </div>
-      </div>
-
-      <div class="card">
-        <details class="sync-details" ${gistOpen ? 'open' : ''}>
-          <summary>
-            <span>Синхронизация через приватный GitHub Gist</span>
-            <span class="badge">${gist.gistId ? 'Подключено' : 'Опционально'}</span>
-          </summary>
-          <div style="margin-top:12px;">
-            <p style="margin:0 0 12px; font-size:13.5px; color:var(--text-muted);">
-              Вставь личный GitHub Token с правом <code>gist</code>, чтобы переносить прогресс между ноутбуком и Fold 7 в один клик. Токен хранится только локально в браузере.
-            </p>
-            <div class="form-grid">
-              <div class="field">
-                <label>GitHub Token (право gist)</label>
-                <input type="password" id="gistToken" value="${esc(gist.token || '')}" placeholder="ghp_..." autocomplete="off" />
-              </div>
-              <div class="field">
-                <label>Gist ID (при первом Push создастся сам)</label>
-                <input type="text" id="gistId" value="${esc(gist.gistId || '')}" placeholder="автосоздаётся при первой отправке" />
-              </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
-                <button class="btn primary sm" id="btnGistPush">Отправить (Push)</button>
-                <button class="btn sm" id="btnGistPull">Забрать (Pull)</button>
-                ${gist.lastSync ? `<small style="color:var(--text-soft);">Синхр.: ${new Date(gist.lastSync).toLocaleString('ru-RU')}</small>` : ''}
-              </div>
-            </div>
-          </div>
-        </details>
       </div>
     `;
 
@@ -992,10 +1216,18 @@
 
     // Bind JSON backup
     root.querySelector('#btnExportJson')?.addEventListener('click', () => {
-      const blob = new Blob([Store.exportJSON()], { type: 'application/json' });
+      const filename = `lexilab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      const jsonText = Store.exportJSON();
+      if (window.LexiLabApp && typeof window.LexiLabApp.shareBackup === 'function') {
+        try {
+          window.LexiLabApp.shareBackup(filename, jsonText);
+          return;
+        } catch (_) {}
+      }
+      const blob = new Blob([jsonText], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `lexilab-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = filename;
       a.click();
       URL.revokeObjectURL(a.href);
       toast('Бэкап скачан');
@@ -1016,34 +1248,81 @@
       }
     });
 
-    // Bind Gist Sync
-    const saveGistFields = () => {
-      Store.setGistConfig({
-        token: root.querySelector('#gistToken')?.value.trim() || '',
-        gistId: root.querySelector('#gistId')?.value.trim() || ''
-      });
-    };
-    root.querySelector('#gistToken')?.addEventListener('change', saveGistFields);
-    root.querySelector('#gistId')?.addEventListener('change', saveGistFields);
+    // Bind Gist Sync & Pairing
+    root.querySelector('#btnSyncConnect')?.addEventListener('click', async () => {
+      const raw = root.querySelector('#syncCodeInput')?.value || '';
+      try {
+        await handlePairingCode(raw);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    root.querySelector('#syncCodeInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        root.querySelector('#btnSyncConnect')?.click();
+      }
+    });
+    root.querySelector('#btnScanQr')?.addEventListener('click', () => openQrScannerModal());
+
+    root.querySelector('#btnGistSync')?.addEventListener('click', async () => {
+      try {
+        toast('Синхронизирую...');
+        await Store.syncGist('sync');
+        applyThemeAndAccent();
+        toast('Синхронизация завершена!');
+        renderSyncAndImport(root);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    root.querySelector('#btnGistDisconnect')?.addEventListener('click', () => {
+      Store.disconnectGist();
+      pendingApkDeepLink = '';
+      toast('Синхронизация отключена');
+      renderSyncAndImport(root);
+    });
+    root.querySelector('#autoSyncToggle')?.addEventListener('change', (e) => {
+      Store.setGistConfig({ autoSync: e.target.checked });
+      if (e.target.checked) Store.scheduleAutoSync();
+      toast(e.target.checked ? 'Автосинхронизация включена' : 'Автосинхронизация выключена');
+    });
+    root.querySelector('#btnCopyPairCode')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(pairCode);
+        toast('Код подключения скопирован');
+      } catch {
+        toast('Не удалось скопировать');
+      }
+    });
+    root.querySelector('#btnCopyPairLink')?.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(pairUrl);
+        toast('Ссылка для подключения скопирована');
+      } catch {
+        toast('Не удалось скопировать');
+      }
+    });
+    root.querySelector('#gistId')?.addEventListener('change', (e) => {
+      Store.setGistConfig({ gistId: e.target.value.trim() });
+    });
 
     root.querySelector('#btnGistPush')?.addEventListener('click', async () => {
-      saveGistFields();
       try {
         toast('Отправляю в GitHub Gist...');
         const res = await Store.syncGist('push');
-        toast(`Синхронизировано! Gist ID: ${res.gistId}`);
+        toast(`Облако обновлено! Gist ID: ${res.gistId}`);
         renderSyncAndImport(root);
       } catch (err) {
         toast(err.message);
       }
     });
     root.querySelector('#btnGistPull')?.addEventListener('click', async () => {
-      saveGistFields();
       try {
         toast('Загружаю из GitHub Gist...');
         await Store.syncGist('pull');
         applyThemeAndAccent();
-        toast('Прогресс загружен с другого устройства!');
+        toast('Прогресс загружен из облака!');
         renderSyncAndImport(root);
       } catch (err) {
         toast(err.message);
@@ -1098,8 +1377,10 @@
   // =========================================================================
   function init() {
     applyThemeAndAccent();
+    updateSyncIndicator();
     Store.subscribe(() => {
       updateGlobalBadges();
+      updateSyncIndicator();
       if (TRAINING_VIEWS.has(currentView)) syncStudyHeaderControls();
     });
 
@@ -1108,6 +1389,22 @@
       el.addEventListener('click', () => navigate(el.dataset.view));
     });
     document.getElementById('topStreakChip')?.addEventListener('click', () => navigate('flashcards'));
+    document.getElementById('topSyncBtn')?.addEventListener('click', async () => {
+      const gist = Store.getState().gist || {};
+      if (!gist.token) {
+        navigate('sync');
+        return;
+      }
+      try {
+        toast('Синхронизирую...');
+        await Store.syncGist('sync');
+        applyThemeAndAccent();
+        renderCurrentView(false);
+        toast('Прогресс синхронизирован');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
 
     // Study focus header controls
     document.getElementById('studyExitBtn')?.addEventListener('click', () => navigate('home'));
@@ -1199,13 +1496,44 @@
     });
 
     // Register Service Worker for offline PWA
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !window.LexiLabApp) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
 
     navigate('home');
+
+    // Deep-link pairing (#pair=LL1:...) or background auto-sync on startup
+    const pairHash = (location.hash || '').startsWith('#pair=') ? location.hash.slice(6) : '';
+    if (pairHash) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+      handlePairingCode(decodeURIComponent(pairHash), { fromUrl: true }).catch((err) => {
+        toast(err.message || 'Не удалось подключить код');
+      });
+    } else {
+      const g = Store.getState().gist || {};
+      if (g.token && g.autoSync !== false && navigator.onLine !== false) {
+        Store.syncGist('sync').then((res) => {
+          if (res && res.localChanged) renderCurrentView(false);
+        }).catch(() => {});
+      }
+    }
+
+    const syncIfNeeded = () => {
+      const g = Store.getState().gist || {};
+      if (!g.token || g.autoSync === false || navigator.onLine === false) return;
+      const ageMs = g.lastSync ? (Date.now() - new Date(g.lastSync).getTime()) : Infinity;
+      if (ageMs > 20000) {
+        Store.syncGist('sync').then((res) => {
+          if (res && res.localChanged) renderCurrentView(false);
+        }).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') syncIfNeeded();
+    });
+    window.addEventListener('online', syncIfNeeded);
   }
 
-  window.App = { navigate, toast, updateStudyChrome, markKnownWithUndo, refreshCurrentView };
+  window.App = { navigate, toast, updateStudyChrome, markKnownWithUndo, refreshCurrentView, handlePairingCode, handleBack };
   document.addEventListener('DOMContentLoaded', init);
 })();

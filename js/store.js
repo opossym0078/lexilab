@@ -4,12 +4,15 @@
   const DAY_MS = 24 * 60 * 60 * 1000;
 
   const defaultState = () => ({
+    updatedAt: 0,
     srs: {},          // cardId -> { reps, interval, ease, due, lapses, lastRated }
     customCards: [],  // user-added or .docx-imported cards
     customDecks: [],  // user-created decks via .docx import
     overrides: {},    // cardId -> partial edited fields
     deletedIds: [],   // hidden/deleted custom or base ids
+    deletedMeta: {},  // cardId -> deleted timestamp
     knownIds: [],     // user-marked already-known word ids (excluded from training queues)
+    knownMeta: {},    // cardId -> { known: boolean, ts: number }
     stories: [],      // Mode 5 saved mini-stories
     stats: {          // date YYYY-MM-DD -> { reviewed, correct }
       days: {},
@@ -33,31 +36,61 @@
     gist: {
       token: '',
       gistId: '',
-      lastSync: null
+      lastSync: null,
+      autoSync: true
     }
   });
+
+  function normalizeState(parsed, keepGist = null) {
+    const def = defaultState();
+    const src = (parsed && typeof parsed === 'object') ? parsed : {};
+    const loadedPrefs = { ...def.prefs, ...(src.prefs || {}) };
+    if (loadedPrefs.rate === 0.95) loadedPrefs.rate = 1.0;
+
+    const updatedAt = Number(src.updatedAt) || 0;
+    const knownIds = Array.isArray(src.knownIds) ? [...new Set(src.knownIds)] : [];
+    const knownMeta = { ...(src.knownMeta && typeof src.knownMeta === 'object' ? src.knownMeta : {}) };
+    for (const id of knownIds) {
+      if (!knownMeta[id]) knownMeta[id] = { known: true, ts: updatedAt || 1 };
+    }
+    const deletedIds = Array.isArray(src.deletedIds) ? [...new Set(src.deletedIds)] : [];
+    const deletedMeta = { ...(src.deletedMeta && typeof src.deletedMeta === 'object' ? src.deletedMeta : {}) };
+    for (const id of deletedIds) {
+      if (!deletedMeta[id]) deletedMeta[id] = updatedAt || 1;
+    }
+
+    const rawGist = keepGist || { ...def.gist, ...(src.gist || {}) };
+    if (typeof rawGist.autoSync !== 'boolean') rawGist.autoSync = true;
+
+    return {
+      ...def,
+      ...src,
+      updatedAt,
+      srs: { ...(src.srs || {}) },
+      customCards: Array.isArray(src.customCards) ? [...src.customCards] : [],
+      customDecks: Array.isArray(src.customDecks) ? [...src.customDecks] : [],
+      overrides: { ...(src.overrides || {}) },
+      deletedIds,
+      deletedMeta,
+      knownIds,
+      knownMeta,
+      stories: Array.isArray(src.stories) ? [...src.stories] : [],
+      stats: {
+        ...def.stats,
+        ...(src.stats || {}),
+        days: { ...((src.stats && src.stats.days) || {}) },
+        bestCombo: Number((src.stats && src.stats.bestCombo) || 0)
+      },
+      prefs: loadedPrefs,
+      gist: rawGist
+    };
+  }
 
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaultState();
-      const parsed = JSON.parse(raw);
-      const def = defaultState();
-      const loadedPrefs = { ...def.prefs, ...(parsed.prefs || {}) };
-      if (loadedPrefs.rate === 0.95) loadedPrefs.rate = 1.0;
-      return {
-        ...def,
-        ...parsed,
-        knownIds: Array.isArray(parsed.knownIds) ? [...new Set(parsed.knownIds)] : [],
-        stats: {
-          ...def.stats,
-          ...(parsed.stats || {}),
-          days: { ...((parsed.stats && parsed.stats.days) || {}) },
-          bestCombo: Number((parsed.stats && parsed.stats.bestCombo) || 0)
-        },
-        prefs: loadedPrefs,
-        gist: { ...def.gist, ...(parsed.gist || {}) }
-      };
+      return normalizeState(JSON.parse(raw));
     } catch (e) {
       console.warn('Failed to load state:', e);
       return defaultState();
@@ -66,14 +99,29 @@
 
   let state = loadState();
   const listeners = new Set();
+  let syncStatus = { state: 'idle', error: '' };
+  let syncInFlight = null;
+  let pendingSync = false;
+  let autoSyncTimer = null;
 
-  function save() {
+  function notifyListeners() {
+    listeners.forEach((fn) => fn(state, syncStatus));
+  }
+
+  function setSyncStatus(nextState, error = '') {
+    syncStatus = { state: nextState, error };
+    notifyListeners();
+  }
+
+  function save(markDirty = false) {
+    if (markDirty) state.updatedAt = Date.now();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
       console.warn('Failed to save state:', e);
     }
-    listeners.forEach((fn) => fn(state));
+    notifyListeners();
+    if (markDirty) scheduleAutoSync();
   }
 
   function todayKey() {
@@ -84,12 +132,12 @@
     return `${y}-${m}-${day}`;
   }
 
-  function recordActivity(isCorrect = true) {
+  function recordActivity(isCorrect = true, markDirty = true) {
     const k = todayKey();
     if (!state.stats.days[k]) state.stats.days[k] = { reviewed: 0, correct: 0 };
     state.stats.days[k].reviewed += 1;
     if (isCorrect) state.stats.days[k].correct += 1;
-    save();
+    save(markDirty);
   }
 
   function getTodayCount() {
@@ -119,7 +167,7 @@
     const val = Number(combo) || 0;
     if (val > (state.stats.bestCombo || 0)) {
       state.stats.bestCombo = val;
-      save();
+      save(true);
     }
   }
 
@@ -233,13 +281,17 @@
 
   function setCardKnown(cardId, known = true) {
     if (!Array.isArray(state.knownIds)) state.knownIds = [];
+    if (!state.knownMeta || typeof state.knownMeta !== 'object') state.knownMeta = {};
     const exists = state.knownIds.includes(cardId);
+    const ts = Date.now();
     if (known && !exists) {
       state.knownIds.push(cardId);
-      save();
+      state.knownMeta[cardId] = { known: true, ts };
+      save(true);
     } else if (!known && exists) {
       state.knownIds = state.knownIds.filter((id) => id !== cardId);
-      save();
+      state.knownMeta[cardId] = { known: false, ts };
+      save(true);
     }
     return isCardKnown(cardId);
   }
@@ -327,7 +379,7 @@
       });
       added++;
     }
-    save();
+    save(true);
     return added;
   }
 
@@ -338,21 +390,26 @@
     } else {
       state.overrides[cardId] = { ...(state.overrides[cardId] || {}), ...patch };
     }
-    save();
+    save(true);
   }
 
   function deleteCard(cardId) {
     const idx = state.customCards.findIndex((c) => c.id === cardId);
     if (idx >= 0) state.customCards.splice(idx, 1);
     else if (!state.deletedIds.includes(cardId)) state.deletedIds.push(cardId);
+    if (!state.deletedMeta || typeof state.deletedMeta !== 'object') state.deletedMeta = {};
+    state.deletedMeta[cardId] = Date.now();
     if (Array.isArray(state.knownIds)) state.knownIds = state.knownIds.filter((id) => id !== cardId);
+    if (state.knownMeta && state.knownMeta[cardId]) {
+      state.knownMeta[cardId] = { known: false, ts: Date.now() };
+    }
     delete state.srs[cardId];
-    save();
+    save(true);
   }
 
   function resetCardSRS(cardId) {
     delete state.srs[cardId];
-    save();
+    save(true);
   }
 
   function addStory(entry) {
@@ -363,22 +420,22 @@
       text: entry.text
     });
     if (state.stories.length > 60) state.stories.length = 60;
-    save();
+    save(true);
   }
 
   function deleteStory(id) {
     state.stories = state.stories.filter((s) => s.id !== id);
-    save();
+    save(true);
   }
 
   function setPref(key, val) {
     state.prefs[key] = val;
-    save();
+    save(key === 'dailyGoal');
   }
 
   function setGistConfig(patch) {
     state.gist = { ...state.gist, ...patch };
-    save();
+    save(false);
   }
 
   function exportJSON() {
@@ -390,65 +447,348 @@
     const parsed = JSON.parse(rawStr);
     const incoming = parsed.data || parsed;
     if (!incoming || typeof incoming !== 'object') throw new Error('Неверный формат JSON');
-    const keepGist = state.gist;
-    const def = defaultState();
-    state = {
-      ...def,
-      ...incoming,
-      knownIds: Array.isArray(incoming.knownIds) ? [...new Set(incoming.knownIds)] : [],
-      stats: {
-        ...def.stats,
-        ...(incoming.stats || {}),
-        days: { ...((incoming.stats && incoming.stats.days) || {}) },
-        bestCombo: Number((incoming.stats && incoming.stats.bestCombo) || 0)
-      },
-      prefs: { ...def.prefs, ...(incoming.prefs || {}) },
-      gist: keepGist
-    };
-    save();
+    state = normalizeState(incoming, state.gist);
+    save(false);
   }
 
-  async function syncGist(direction = 'push') {
-    const { token, gistId } = state.gist;
-    if (!token) throw new Error('Укажи GitHub Personal Access Token (с правом gist)');
+  function mergeStates(localRaw, remoteRaw) {
+    const local = normalizeState(localRaw, state.gist);
+    const remote = normalizeState(remoteRaw, state.gist);
+    const remoteNewer = (remote.updatedAt || 0) > (local.updatedAt || 0);
+
+    // 1. SRS: pick higher lastRated (tie-break: reps, then interval)
+    const srs = {};
+    const srsKeys = new Set([...Object.keys(local.srs), ...Object.keys(remote.srs)]);
+    for (const id of srsKeys) {
+      const a = local.srs[id];
+      const b = remote.srs[id];
+      if (!a) srs[id] = { ...b };
+      else if (!b) srs[id] = { ...a };
+      else {
+        const ta = Number(a.lastRated) || 0;
+        const tb = Number(b.lastRated) || 0;
+        if (tb > ta) srs[id] = { ...b };
+        else if (ta > tb) srs[id] = { ...a };
+        else srs[id] = ((b.reps || 0) > (a.reps || 0) || ((b.reps || 0) === (a.reps || 0) && (b.interval || 0) > (a.interval || 0))) ? { ...b } : { ...a };
+      }
+    }
+
+    // 2. Deleted IDs + timestamps
+    const deletedMeta = {};
+    const delIds = new Set([...Object.keys(local.deletedMeta), ...Object.keys(remote.deletedMeta), ...local.deletedIds, ...remote.deletedIds]);
+    for (const id of delIds) {
+      deletedMeta[id] = Math.max(Number(local.deletedMeta[id]) || 0, Number(remote.deletedMeta[id]) || 0) || 1;
+    }
+    const deletedIds = Object.keys(deletedMeta);
+    const deletedSet = new Set(deletedIds);
+
+    // 3. Known IDs + knownMeta (most recent toggle timestamp wins)
+    const knownMeta = {};
+    const knownAll = new Set([
+      ...Object.keys(local.knownMeta),
+      ...Object.keys(remote.knownMeta),
+      ...local.knownIds,
+      ...remote.knownIds
+    ]);
+    for (const id of knownAll) {
+      if (deletedSet.has(id)) continue;
+      const a = local.knownMeta[id];
+      const b = remote.knownMeta[id];
+      if (!a && !b) continue;
+      if (!a) knownMeta[id] = { ...b };
+      else if (!b) knownMeta[id] = { ...a };
+      else knownMeta[id] = (Number(b.ts) || 0) > (Number(a.ts) || 0) ? { ...b } : { ...a };
+    }
+    const knownIds = Object.keys(knownMeta).filter((id) => knownMeta[id] && knownMeta[id].known);
+
+    // 4. Custom decks & cards (union by id)
+    const deckMap = new Map();
+    for (const d of [...local.customDecks, ...remote.customDecks]) {
+      if (d && d.id) deckMap.set(d.id, d);
+    }
+    const customDecks = [...deckMap.values()];
+
+    const cardMap = new Map();
+    for (const c of (remoteNewer ? [...local.customCards, ...remote.customCards] : [...remote.customCards, ...local.customCards])) {
+      if (c && c.id && !deletedSet.has(c.id)) cardMap.set(c.id, c);
+    }
+    const customCards = [...cardMap.values()];
+
+    // 5. Overrides
+    const overrides = {};
+    const ovKeys = new Set([...Object.keys(local.overrides), ...Object.keys(remote.overrides)]);
+    for (const id of ovKeys) {
+      if (deletedSet.has(id)) continue;
+      overrides[id] = remoteNewer
+        ? { ...(local.overrides[id] || {}), ...(remote.overrides[id] || {}) }
+        : { ...(remote.overrides[id] || {}), ...(local.overrides[id] || {}) };
+    }
+
+    // 6. Stories (union by id, newest first, max 60)
+    const storyMap = new Map();
+    for (const st of [...local.stories, ...remote.stories]) {
+      if (st && st.id && !storyMap.has(st.id)) storyMap.set(st.id, st);
+    }
+    const stories = [...storyMap.values()]
+      .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
+      .slice(0, 60);
+
+    // 7. Daily stats (max per day)
+    const days = {};
+    const dayKeys = new Set([...Object.keys(local.stats.days), ...Object.keys(remote.stats.days)]);
+    for (const dk of dayKeys) {
+      const a = local.stats.days[dk] || {};
+      const b = remote.stats.days[dk] || {};
+      days[dk] = {
+        reviewed: Math.max(Number(a.reviewed) || 0, Number(b.reviewed) || 0),
+        correct: Math.max(Number(a.correct) || 0, Number(b.correct) || 0)
+      };
+    }
+
+    const prefs = { ...local.prefs };
+    if (remoteNewer && remote.prefs && Number(remote.prefs.dailyGoal) > 0) {
+      prefs.dailyGoal = Number(remote.prefs.dailyGoal);
+    }
+
+    return normalizeState({
+      updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
+      srs,
+      customCards,
+      customDecks,
+      overrides,
+      deletedIds,
+      deletedMeta,
+      knownIds,
+      knownMeta,
+      stories,
+      stats: {
+        days,
+        bestCombo: Math.max(Number(local.stats.bestCombo) || 0, Number(remote.stats.bestCombo) || 0)
+      },
+      prefs
+    }, local.gist);
+  }
+
+  function contentSignature(st) {
+    return JSON.stringify({
+      srs: st.srs,
+      customCards: st.customCards,
+      customDecks: st.customDecks,
+      overrides: st.overrides,
+      deletedIds: [...(st.deletedIds || [])].sort(),
+      knownIds: [...(st.knownIds || [])].sort(),
+      stories: st.stories,
+      stats: st.stats,
+      dailyGoal: st.prefs && st.prefs.dailyGoal
+    });
+  }
+
+  function toBase64Url(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  }
+
+  function fromBase64Url(b64u) {
+    const b64 = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const bin = atob(pad);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function encodePairingCode(token, gistId) {
+    const t = String(token || '').trim();
+    const g = String(gistId || '').trim();
+    return 'LL1:' + toBase64Url(`${t}|${g}`);
+  }
+
+  function decodePairingCode(raw) {
+    let s = String(raw || '').trim();
+    if (!s) throw new Error('Вставь токен GitHub или код подключения');
+
+    const pairPos = s.indexOf('#pair=');
+    if (pairPos >= 0) {
+      s = decodeURIComponent(s.slice(pairPos + 6).split('&')[0]);
+    } else if (s.startsWith('lexilab://')) {
+      const hashPos = s.indexOf('#');
+      if (hashPos >= 0) s = decodeURIComponent(s.slice(hashPos + 1));
+    }
+    s = s.trim();
+
+    if (s.startsWith('LL1:')) {
+      try {
+        const decoded = fromBase64Url(s.slice(4));
+        const sep = decoded.indexOf('|');
+        const token = (sep >= 0 ? decoded.slice(0, sep) : decoded).trim();
+        const gistId = (sep >= 0 ? decoded.slice(sep + 1) : '').trim();
+        if (!token) throw new Error('empty');
+        return { token, gistId };
+      } catch (_) {
+        throw new Error('Неверный формат кода подключения');
+      }
+    }
+
+    if (/^(ghp_|github_pat_|gho_)[A-Za-z0-9_]+$/.test(s)) {
+      return { token: s, gistId: '' };
+    }
+
+    throw new Error('Неверный формат кода или токена');
+  }
+
+  async function findExistingLexilabGist(headers) {
+    const res = await fetch('https://api.github.com/gists?per_page=30', { headers });
+    if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+    const list = await res.json();
+    if (!Array.isArray(list)) return null;
+    return list.find((g) => g && g.files && g.files['lexilab-progress.json']) || null;
+  }
+
+  async function runSyncGist(direction = 'sync') {
+    const { token } = state.gist;
+    let gistId = (state.gist.gistId || '').trim();
+    if (!token) throw new Error('Укажи GitHub Token (с правом gist)');
+
+    if (navigator.onLine === false) {
+      setSyncStatus('offline', 'Нет сети');
+      throw new Error('Нет подключения к интернету');
+    }
+
+    setSyncStatus('syncing', '');
     const headers = {
       'Authorization': `Bearer ${token.trim()}`,
       'Accept': 'application/vnd.github+json',
       'Content-Type': 'application/json'
     };
 
-    if (direction === 'pull') {
-      if (!gistId) throw new Error('Укажи ID существующего Gist для загрузки');
-      const res = await fetch(`https://api.github.com/gists/${gistId.trim()}`, { headers });
+    try {
+      if (direction === 'pull') {
+        if (!gistId) {
+          const found = await findExistingLexilabGist(headers);
+          if (found) {
+            gistId = found.id;
+            state.gist.gistId = gistId;
+          }
+        }
+        if (!gistId) throw new Error('На GitHub ещё нет сохранённого прогресса (Gist)');
+        const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+        if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+        const data = await res.json();
+        const file = data.files && data.files['lexilab-progress.json'];
+        if (!file || !file.content) throw new Error('В этом Gist нет файла lexilab-progress.json');
+        importJSON(file.content);
+        state.gist.gistId = gistId;
+        state.gist.lastSync = new Date().toISOString();
+        save(false);
+        setSyncStatus('ok', '');
+        return { action: 'pull', gistId };
+      }
+
+      if (direction === 'sync') {
+        if (!gistId) {
+          const found = await findExistingLexilabGist(headers);
+          if (found) {
+            gistId = found.id;
+            state.gist.gistId = gistId;
+          }
+        }
+        if (gistId) {
+          const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+          if (res.status === 404) {
+            gistId = '';
+            state.gist.gistId = '';
+          } else {
+            if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+            const data = await res.json();
+            const file = data.files && data.files['lexilab-progress.json'];
+            if (file && file.content) {
+              const parsedRemote = JSON.parse(file.content);
+              const remoteObj = normalizeState(parsedRemote.data || parsedRemote, state.gist);
+              const merged = mergeStates(state, remoteObj);
+              const localChanged = contentSignature(merged) !== contentSignature(state);
+              const remoteChanged = contentSignature(merged) !== contentSignature(remoteObj);
+              state = merged;
+              if (remoteChanged) {
+                const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+                  method: 'PATCH',
+                  headers,
+                  body: JSON.stringify({ files: { 'lexilab-progress.json': { content: exportJSON() } } })
+                });
+                if (!patchRes.ok) throw new Error(`Ошибка GitHub API: ${patchRes.status}`);
+              }
+              state.gist.gistId = gistId;
+              state.gist.lastSync = new Date().toISOString();
+              save(false);
+              setSyncStatus('ok', '');
+              return { action: 'sync', gistId, localChanged, remoteChanged };
+            }
+          }
+        }
+      }
+
+      // push or initial Gist creation
+      const body = JSON.stringify({
+        description: 'LexiLab — прогресс и словарь английского',
+        public: false,
+        files: {
+          'lexilab-progress.json': { content: exportJSON() }
+        }
+      });
+      const url = gistId
+        ? `https://api.github.com/gists/${gistId}`
+        : 'https://api.github.com/gists';
+      const method = gistId ? 'PATCH' : 'POST';
+      const res = await fetch(url, { method, headers, body });
       if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
       const data = await res.json();
-      const file = data.files && data.files['lexilab-progress.json'];
-      if (!file || !file.content) throw new Error('В этом Gist нет файла lexilab-progress.json');
-      importJSON(file.content);
+      state.gist.gistId = data.id;
       state.gist.lastSync = new Date().toISOString();
-      save();
-      return { action: 'pull', gistId };
+      save(false);
+      setSyncStatus('ok', '');
+      return { action: direction, gistId: data.id };
+    } catch (err) {
+      setSyncStatus(navigator.onLine === false ? 'offline' : 'error', err.message || 'Ошибка синка');
+      throw err;
     }
+  }
 
-    // push
-    const body = JSON.stringify({
-      description: 'LexiLab — прогресс и словарь английского',
-      public: false,
-      files: {
-        'lexilab-progress.json': { content: exportJSON() }
+  async function syncGist(direction = 'sync') {
+    if (syncInFlight) {
+      if (direction === 'sync') pendingSync = true;
+      return syncInFlight;
+    }
+    syncInFlight = runSyncGist(direction).finally(() => {
+      syncInFlight = null;
+      if (pendingSync) {
+        pendingSync = false;
+        if (state.gist.token && state.gist.autoSync !== false && navigator.onLine !== false) {
+          syncGist('sync').catch(() => {});
+        }
       }
     });
-    const url = gistId
-      ? `https://api.github.com/gists/${gistId.trim()}`
-      : 'https://api.github.com/gists';
-    const method = gistId ? 'PATCH' : 'POST';
-    const res = await fetch(url, { method, headers, body });
-    if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
-    const data = await res.json();
-    state.gist.gistId = data.id;
-    state.gist.lastSync = new Date().toISOString();
-    save();
-    return { action: 'push', gistId: data.id };
+    return syncInFlight;
+  }
+
+  function scheduleAutoSync() {
+    if (!state.gist || !state.gist.token || state.gist.autoSync === false) return;
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(() => {
+      if (navigator.onLine === false) {
+        setSyncStatus('offline', 'Нет сети');
+        return;
+      }
+      syncGist('sync').catch(() => {});
+    }, 3000);
+  }
+
+  function disconnectGist() {
+    clearTimeout(autoSyncTimer);
+    pendingSync = false;
+    state.gist = { token: '', gistId: '', lastSync: null, autoSync: true };
+    setSyncStatus('idle', '');
+    save(false);
   }
 
   window.Store = {
@@ -479,6 +819,11 @@
     deleteStory,
     setPref,
     setGistConfig,
+    encodePairingCode,
+    decodePairingCode,
+    getSyncStatus: () => syncStatus,
+    disconnectGist,
+    scheduleAutoSync,
     exportJSON,
     importJSON,
     syncGist

@@ -115,7 +115,7 @@ svg {
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
-  padding-top: env(safe-area-inset-top);
+  padding-top: max(env(safe-area-inset-top), var(--sat, 0px));
 }
 [data-theme="dark"] .topbar {
   background: rgba(20, 27, 45, 0.84);
@@ -235,6 +235,23 @@ svg {
 }
 .streak-chip:hover { border-color: var(--primary); transform: translateY(-1px); }
 .streak-flame { font-size: 13px; line-height: 1; }
+.sync-indicator { position: relative; }
+.sync-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: transparent;
+  border: 1.5px solid transparent;
+  display: none;
+}
+.sync-dot.connected { display: block; background: var(--success-bright); border-color: var(--surface); }
+.sync-dot.syncing { display: block; background: var(--primary); border-color: var(--surface); animation: pulse 1.1s infinite; }
+.sync-dot.error { display: block; background: var(--amber); border-color: var(--surface); }
+.sync-indicator.is-syncing svg { animation: spinSlow 1.1s linear infinite; }
+@keyframes spinSlow { to { transform: rotate(-360deg); } }
 
 /* ==========================================================================
    Distraction-Free Study Header
@@ -251,7 +268,7 @@ body.study-mode .bottom-nav {
   background: rgba(255, 255, 255, 0.90);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  padding-top: env(safe-area-inset-top);
+  padding-top: max(env(safe-area-inset-top), var(--sat, 0px));
 }
 [data-theme="dark"] .study-header {
   background: rgba(20, 27, 45, 0.90);
@@ -1451,6 +1468,95 @@ kbd {
   justify-content: space-between;
 }
 .sync-details summary::-webkit-details-marker { display: none; }
+.sync-connect-card {
+  background: radial-gradient(circle at 96% 12%, rgba(66, 85, 255, 0.08), transparent 44%), var(--surface);
+}
+.sync-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.sync-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+.sync-step-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 13px 14px;
+}
+.sync-step-num {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.qr-wrap {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 14px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.qr-svg-box {
+  background: #FFFFFF;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(20, 25, 38, 0.1);
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.qr-svg-box svg {
+  width: 196px;
+  height: 196px;
+  display: block;
+}
+.qr-meta {
+  flex: 1;
+  min-width: 210px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.qr-scanner-box {
+  position: relative;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #0A0E1A;
+  aspect-ratio: 1 / 1;
+  max-height: 360px;
+  width: 100%;
+}
+.qr-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.qr-reticle {
+  position: absolute;
+  inset: 16%;
+  border: 2.5px solid rgba(255, 255, 255, 0.85);
+  border-radius: 18px;
+  box-shadow: 0 0 0 999px rgba(10, 14, 26, 0.35);
+  pointer-events: none;
+}
 
 /* ==========================================================================
    Modal, Toast & Mobile Bottom Nav

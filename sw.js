@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lexilab-v2.2.0';
+const CACHE_NAME = 'lexilab-v2.3.0';
 const AUDIO_CACHE = 'lexilab-audio-v1';
 const ASSETS = [
   './',
@@ -11,6 +11,7 @@ const ASSETS = [
   './js/speech.js',
   './js/docx-importer.js',
   './js/modes.js',
+  './js/qr.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',

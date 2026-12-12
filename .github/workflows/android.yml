@@ -1,0 +1,602 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Подготовить ключ подписи APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASS }}
+        run: |
+          set -e
+          KS_PASS="${KEYSTORE_PASS:-lexilab2026}"
+          K_ALIAS="${KEY_ALIAS:-lexilab}"
+          K_PASS="${KEY_PASS:-$KS_PASS}"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 --decode > app.keystore
+          else
+            echo "::notice::KEYSTORE_BASE64 не задан — генерирую временный ключ."
+            keytool -genkeypair -v -keystore app.keystore -storetype PKCS12 \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias "$K_ALIAS" -storepass "$KS_PASS" -keypass "$K_PASS" \
+              -dname "CN=LexiLab, OU=Personal, O=Oleg, C=RU"
+          fi
+          echo "KS_PASS=$KS_PASS" >> "$GITHUB_ENV"
+          echo "K_ALIAS=$K_ALIAS" >> "$GITHUB_ENV"
+          echo "K_PASS=$K_PASS" >> "$GITHUB_ENV"
+
+      - name: Создать Android-проект
+        run: |
+          set -e
+          A=android/app/src/main
+          PKG_DIR="$A/java/io/github/opossym0078/lexilab"
+          mkdir -p "$PKG_DIR" "$A/assets/www" "$A/res/values" "$A/res/values-night" \
+                   "$A/res/drawable" "$A/res/mipmap-xxxhdpi" "$A/res/mipmap-anydpi-v26"
+
+          cp index.html styles.css manifest.json sw.js "$A/assets/www/"
+          cp -r data js icons audio "$A/assets/www/"
+
+          cp icons/icon-512.png "$A/res/mipmap-xxxhdpi/ic_launcher.png"
+
+          cat > "$A/res/drawable/ic_launcher_bg.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+              <gradient
+                  android:angle="315"
+                  android:startColor="#4255FF"
+                  android:endColor="#6878FF" />
+          </shape>
+          EOF
+
+          cat > "$A/res/drawable/ic_launcher_fg.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#FFFFFF"
+                  android:pathData="M42.7,39.9h6.0v22.8h16.8v5.5H42.7Z" />
+              <path
+                  android:fillColor="#34D399"
+                  android:pathData="M60.6,44.3a3.9,3.9 0 1,0 7.8,0a3.9,3.9 0 1,0 -7.8,0Z" />
+          </vector>
+          EOF
+
+          cat > "$A/res/mipmap-anydpi-v26/ic_launcher.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/ic_launcher_bg"/>
+              <foreground android:drawable="@drawable/ic_launcher_fg"/>
+          </adaptive-icon>
+          EOF
+
+          cat > android/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = 'LexiLab'
+          include ':app'
+          EOF
+
+          cat > android/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > android/gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=true
+          EOF
+
+          cat > android/app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          def vc = (System.getenv('VC') ?: '1') as Integer
+          android {
+              namespace 'io.github.opossym0078.lexilab'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'io.github.opossym0078.lexilab'
+                  minSdk 27
+                  targetSdk 34
+                  versionCode vc
+                  versionName "2.3.${vc}"
+              }
+              androidResources {
+                  noCompress 'mp3'
+              }
+              signingConfigs {
+                  rel {
+                      storeFile file(System.getenv('KS'))
+                      storePassword System.getenv('KS_PASS')
+                      keyAlias System.getenv('K_ALIAS')
+                      keyPassword System.getenv('K_PASS')
+                  }
+              }
+              buildTypes {
+                  release {
+                      minifyEnabled false
+                      signingConfig signingConfigs.rel
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              lint {
+                  checkReleaseBuilds false
+                  abortOnError false
+              }
+          }
+          EOF
+
+          cat > "$A/AndroidManifest.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <application
+                  android:label="LexiLab"
+                  android:icon="@mipmap/ic_launcher"
+                  android:theme="@style/AppTheme"
+                  android:allowBackup="true"
+                  android:supportsRtl="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|density">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="lexilab" android:host="pair" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > "$A/res/values/themes.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+                  <item name="android:windowBackground">#F6F8FC</item>
+                  <item name="android:colorAccent">#4255FF</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">#F6F8FC</item>
+                  <item name="android:windowLightStatusBar">true</item>
+                  <item name="android:windowLightNavigationBar">true</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > "$A/res/values-night/themes.xml" <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <style name="AppTheme" parent="android:Theme.Material.NoActionBar">
+                  <item name="android:windowBackground">#0A0E1A</item>
+                  <item name="android:colorAccent">#6878FF</item>
+                  <item name="android:statusBarColor">@android:color/transparent</item>
+                  <item name="android:navigationBarColor">#0A0E1A</item>
+                  <item name="android:windowLightStatusBar">false</item>
+                  <item name="android:windowLightNavigationBar">false</item>
+              </style>
+          </resources>
+          EOF
+
+          cat > "$PKG_DIR/MainActivity.java" <<'EOF'
+          package io.github.opossym0078.lexilab;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.content.res.AssetFileDescriptor;
+          import android.content.res.Configuration;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.view.HapticFeedbackConstants;
+          import android.view.View;
+          import android.webkit.JavascriptInterface;
+          import android.webkit.PermissionRequest;
+          import android.webkit.ValueCallback;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import java.io.ByteArrayInputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.util.HashMap;
+          import java.util.Locale;
+          import java.util.Map;
+
+          public class MainActivity extends Activity {
+              static final String HOST = "appassets.androidplatform.net";
+              static final String START = "https://" + HOST + "/index.html";
+              static final int REQ_FILE = 101;
+              static final int REQ_CAMERA = 102;
+              static final int REQ_SAVE_BACKUP = 103;
+
+              WebView wv;
+              TextToSpeech tts;
+              volatile boolean ttsReady = false;
+              volatile int satDp = 24;
+              boolean pageLoaded = false;
+              String pendingPairUri = null;
+              String pendingBackupJson = null;
+              ValueCallback<Uri[]> fileCallback = null;
+              PermissionRequest pendingCamReq = null;
+
+              void bars(boolean dark) {
+                  int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+                  if (!dark) f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                  getWindow().getDecorView().setSystemUiVisibility(f);
+                  getWindow().setStatusBarColor(0x00000000);
+                  getWindow().setNavigationBarColor(dark ? 0xFF0A0E1A : 0xFFF6F8FC);
+              }
+
+              void initTts() {
+                  tts = new TextToSpeech(this, status -> {
+                      if (status == TextToSpeech.SUCCESS) {
+                          ttsReady = true;
+                          tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                              @Override public void onStart(String utteranceId) {}
+                              @Override public void onDone(String utteranceId) { notifyTts(utteranceId, true); }
+                              @Override public void onError(String utteranceId) { notifyTts(utteranceId, false); }
+                              @Override public void onStop(String utteranceId, boolean interrupted) { notifyTts(utteranceId, false); }
+                          });
+                      }
+                  });
+              }
+
+              void notifyTts(String tokenStr, boolean ok) {
+                  if (tokenStr == null) return;
+                  final int token;
+                  try { token = Integer.parseInt(tokenStr); } catch (Exception e) { return; }
+                  runOnUiThread(() -> {
+                      if (wv != null) {
+                          wv.evaluateJavascript("window.Speech && Speech._onNativeDone(" + token + "," + ok + ")", null);
+                      }
+                  });
+              }
+
+              public class Bridge {
+                  @JavascriptInterface public int insetTop() { return satDp; }
+                  @JavascriptInterface public void setDark(final boolean d) { runOnUiThread(() -> bars(d)); }
+                  @JavascriptInterface public void haptic() {
+                      runOnUiThread(() -> wv.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP));
+                  }
+                  @JavascriptInterface public boolean hasNativeTts() { return ttsReady; }
+                  @JavascriptInterface public void stopNative() {
+                      if (tts != null) {
+                          try { tts.stop(); } catch (Exception ignored) {}
+                      }
+                  }
+                  @JavascriptInterface public void speakNative(String text, String lang, float rate, int token) {
+                      if (!ttsReady || tts == null) {
+                          notifyTts(String.valueOf(token), false);
+                          return;
+                      }
+                      try {
+                          Locale loc = (lang != null && !lang.isEmpty()) ? Locale.forLanguageTag(lang) : Locale.UK;
+                          tts.setLanguage(loc);
+                          tts.setSpeechRate(Math.max(0.5f, Math.min(2.0f, rate)));
+                          tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, String.valueOf(token));
+                      } catch (Exception e) {
+                          notifyTts(String.valueOf(token), false);
+                      }
+                  }
+                  @JavascriptInterface public void shareBackup(final String filename, final String jsonContent) {
+                      runOnUiThread(() -> {
+                          pendingBackupJson = jsonContent;
+                          try {
+                              Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                              intent.addCategory(Intent.CATEGORY_OPENABLE);
+                              intent.setType("application/json");
+                              intent.putExtra(Intent.EXTRA_TITLE, filename != null ? filename : "lexilab-backup.json");
+                              startActivityForResult(intent, REQ_SAVE_BACKUP);
+                          } catch (Exception e) {
+                              Intent share = new Intent(Intent.ACTION_SEND);
+                              share.setType("text/plain");
+                              share.putExtra(Intent.EXTRA_SUBJECT, filename);
+                              share.putExtra(Intent.EXTRA_TEXT, jsonContent);
+                              startActivity(Intent.createChooser(share, "Сохранить бэкап LexiLab"));
+                          }
+                      });
+                  }
+              }
+
+              static String mime(String p) {
+                  if (p.endsWith(".html")) return "text/html";
+                  if (p.endsWith(".js")) return "application/javascript";
+                  if (p.endsWith(".json")) return "application/json";
+                  if (p.endsWith(".css")) return "text/css";
+                  if (p.endsWith(".png")) return "image/png";
+                  if (p.endsWith(".svg")) return "image/svg+xml";
+                  if (p.endsWith(".mp3")) return "audio/mpeg";
+                  return "application/octet-stream";
+              }
+
+              WebResourceResponse asset(WebResourceRequest r) {
+                  Uri u = r.getUrl();
+                  String p = u.getPath();
+                  if (p == null || p.length() <= 1) p = "/index.html";
+                  p = p.substring(1);
+
+                  String m = mime(p);
+                  String enc = (m.startsWith("text/") || m.contains("javascript") || m.contains("json") || m.contains("svg")) ? "utf-8" : null;
+                  Map<String, String> h = new HashMap<>();
+                  h.put("Cache-Control", "no-cache");
+                  h.put("Access-Control-Allow-Origin", "*");
+
+                  if (p.endsWith(".mp3")) {
+                      try {
+                          AssetFileDescriptor afd = getAssets().openFd("www/" + p);
+                          long total = afd.getLength();
+                          afd.close();
+                          String range = r.getRequestHeaders() != null ? r.getRequestHeaders().get("Range") : null;
+                          if (range == null && r.getRequestHeaders() != null) range = r.getRequestHeaders().get("range");
+                          InputStream is = getAssets().open("www/" + p);
+                          h.put("Accept-Ranges", "bytes");
+                          if (range != null && range.startsWith("bytes=")) {
+                              String spec = range.substring(6).trim();
+                              String[] parts = spec.split("-", 2);
+                              long start = parts[0].isEmpty() ? 0 : Long.parseLong(parts[0]);
+                              long end = (parts.length > 1 && !parts[1].isEmpty()) ? Long.parseLong(parts[1]) : (total - 1);
+                              if (end >= total) end = total - 1;
+                              long skipped = 0;
+                              while (skipped < start) {
+                                  long s = is.skip(start - skipped);
+                                  if (s <= 0) break;
+                                  skipped += s;
+                              }
+                              long len = Math.max(0, end - start + 1);
+                              h.put("Content-Range", "bytes " + start + "-" + end + "/" + total);
+                              h.put("Content-Length", String.valueOf(len));
+                              return new WebResourceResponse(m, null, 206, "Partial Content", h, is);
+                          }
+                          h.put("Content-Length", String.valueOf(total));
+                          return new WebResourceResponse(m, null, 200, "OK", h, is);
+                      } catch (Exception ignored) {}
+                  }
+
+                  try {
+                      InputStream in = getAssets().open("www/" + p);
+                      return new WebResourceResponse(m, enc, 200, "OK", h, in);
+                  } catch (IOException e) {
+                      return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", h, new ByteArrayInputStream(new byte[0]));
+                  }
+              }
+
+              void deliverPairIntent(Intent intent) {
+                  if (intent == null) return;
+                  Uri data = intent.getData();
+                  if (data != null && "lexilab".equals(data.getScheme())) {
+                      String uriStr = data.toString();
+                      if (pageLoaded && wv != null) {
+                          String escaped = uriStr.replace("\\", "\\\\").replace("'", "\\'");
+                          wv.evaluateJavascript("window.App && App.handlePairingCode('" + escaped + "')", null);
+                      } else {
+                          pendingPairUri = uriStr;
+                      }
+                  }
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  deliverPairIntent(intent);
+              }
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  initTts();
+                  wv = new WebView(this);
+                  setContentView(wv);
+                  boolean night = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  bars(night);
+                  wv.setOnApplyWindowInsetsListener((v, ins) -> {
+                      int dp = Math.round(ins.getSystemWindowInsetTop() / getResources().getDisplayMetrics().density);
+                      if (dp != satDp) {
+                          satDp = dp;
+                          wv.evaluateJavascript("try{document.documentElement.style.setProperty('--sat','" + dp + "px')}catch(e){}", null);
+                      }
+                      return v.onApplyWindowInsets(ins);
+                  });
+                  wv.addJavascriptInterface(new Bridge(), "LexiLabApp");
+                  WebSettings s = wv.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setSupportMultipleWindows(false);
+                  s.setAllowFileAccess(false);
+                  s.setAllowContentAccess(false);
+                  s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+
+                  wv.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (u != null && HOST.equals(u.getHost())) return asset(r);
+                          return null;
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if (u != null && HOST.equals(u.getHost())) return false;
+                          try {
+                              Intent i = new Intent(Intent.ACTION_VIEW, u);
+                              i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(i);
+                          } catch (Exception ignored) {}
+                          return true;
+                      }
+
+                      @Override
+                      public void onPageFinished(WebView v, String url) {
+                          pageLoaded = true;
+                          v.evaluateJavascript("try{document.documentElement.style.setProperty('--sat','" + satDp + "px')}catch(e){}", null);
+                          if (pendingPairUri != null) {
+                              String uriStr = pendingPairUri;
+                              pendingPairUri = null;
+                              String escaped = uriStr.replace("\\", "\\\\").replace("'", "\\'");
+                              v.evaluateJavascript("window.App && App.handlePairingCode('" + escaped + "')", null);
+                          }
+                      }
+                  });
+
+                  wv.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
+                          if (fileCallback != null) fileCallback.onReceiveValue(null);
+                          fileCallback = filePathCallback;
+                          try {
+                              startActivityForResult(fileChooserParams.createIntent(), REQ_FILE);
+                          } catch (Exception e) {
+                              fileCallback = null;
+                              return false;
+                          }
+                          return true;
+                      }
+
+                      @Override
+                      public void onPermissionRequest(final PermissionRequest request) {
+                          runOnUiThread(() -> {
+                              String[] res = request.getResources();
+                              boolean needsCam = false;
+                              for (String r : res) {
+                                  if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(r)) needsCam = true;
+                              }
+                              if (!needsCam) {
+                                  request.grant(res);
+                                  return;
+                              }
+                              if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                  request.grant(res);
+                              } else {
+                                  pendingCamReq = request;
+                                  requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+                              }
+                          });
+                      }
+                  });
+
+                  deliverPairIntent(getIntent());
+                  if (state != null) wv.restoreState(state);
+                  if (wv.getUrl() == null) wv.loadUrl(START);
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] res) {
+                  if (code == REQ_CAMERA && pendingCamReq != null) {
+                      boolean ok = res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED;
+                      if (ok) pendingCamReq.grant(pendingCamReq.getResources());
+                      else pendingCamReq.deny();
+                      pendingCamReq = null;
+                  }
+              }
+
+              @Override
+              protected void onActivityResult(int req, int res, Intent data) {
+                  if (req == REQ_FILE) {
+                      if (fileCallback != null) {
+                          fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(res, data));
+                          fileCallback = null;
+                      }
+                  } else if (req == REQ_SAVE_BACKUP) {
+                      if (res == RESULT_OK && data != null && data.getData() != null && pendingBackupJson != null) {
+                          try (OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                              if (os != null) os.write(pendingBackupJson.getBytes(StandardCharsets.UTF_8));
+                          } catch (Exception ignored) {}
+                      }
+                      pendingBackupJson = null;
+                  }
+              }
+
+              @Override
+              protected void onSaveInstanceState(Bundle out) {
+                  super.onSaveInstanceState(out);
+                  wv.saveState(out);
+              }
+
+              @Override
+              public void onBackPressed() {
+                  wv.evaluateJavascript("(function(){try{return window.App&&App.handleBack()?1:0}catch(e){return 0}})()", v -> {
+                      if (!"1".equals(v)) finish();
+                  });
+              }
+
+              @Override protected void onPause() { super.onPause(); wv.onPause(); }
+              @Override protected void onResume() { super.onResume(); wv.onResume(); }
+              @Override protected void onDestroy() {
+                  if (tts != null) {
+                      try { tts.stop(); tts.shutdown(); } catch (Exception ignored) {}
+                  }
+                  super.onDestroy();
+              }
+          }
+          EOF
+
+      - name: Собрать APK
+        working-directory: android
+        env:
+          VC: ${{ github.run_number }}
+          KS: ${{ github.workspace }}/app.keystore
+        run: gradle assembleRelease --no-daemon
+
+      - name: Опубликовать LexiLab.apk в Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk LexiLab.apk
+          gh release create "v${{ github.run_number }}" LexiLab.apk -R "${{ github.repository }}" \
+            --title "LexiLab · сборка ${{ github.run_number }}" \
+            --notes "Установите LexiLab.apk на Android-смартфон." --latest
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LexiLab-apk
+          path: LexiLab.apk

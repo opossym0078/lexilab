@@ -143,7 +143,19 @@
     if (synth && (synth.speaking || synth.pending)) {
       try { synth.cancel(); } catch (_) {}
     }
+    if (window.LexiLabApp && typeof window.LexiLabApp.stopNative === 'function') {
+      try { window.LexiLabApp.stopNative(); } catch (_) {}
+    }
     finishPending(false);
+  }
+
+  function onNativeDone(token, ok) {
+    if (token !== playbackToken) return;
+    if (activeTimer) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+    finishPending(Boolean(ok));
   }
 
   function playUrl(url, rate, token) {
@@ -220,6 +232,36 @@
   }
 
   async function speakWebSpeech(spokenText, lang, rate, token) {
+    if (token !== playbackToken) return false;
+
+    // Inside Android APK WebView, prefer native Android TextToSpeech (Web Speech voices are often unavailable in WebView)
+    if (window.LexiLabApp && typeof window.LexiLabApp.speakNative === 'function' &&
+        typeof window.LexiLabApp.hasNativeTts === 'function' && window.LexiLabApp.hasNativeTts()) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = (ok) => {
+          if (settled) return;
+          settled = true;
+          if (activeTimer) {
+            clearTimeout(activeTimer);
+            activeTimer = null;
+          }
+          if (pendingResolve === resolveWait) pendingResolve = null;
+          resolve(ok);
+        };
+        const resolveWait = (vOk) => done(vOk);
+        pendingResolve = resolveWait;
+
+        const maxMs = Math.max(4500, Math.min(20000, spokenText.length * 200));
+        activeTimer = setTimeout(() => done(true), maxMs);
+        try {
+          window.LexiLabApp.speakNative(spokenText, lang, Number(rate) || 1.0, token);
+        } catch (_) {
+          done(false);
+        }
+      });
+    }
+
     if (!synth || token !== playbackToken) return false;
     await waitForVoices();
     if (token !== playbackToken) return false;
@@ -352,7 +394,8 @@
     preload,
     preloadExample,
     cleanForSpeech,
-    getEngineLabel: () => lastEngine
+    getEngineLabel: () => lastEngine,
+    _onNativeDone: onNativeDone
   };
 
   // Subtle zero-dependency Web Audio micro-FX
