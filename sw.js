@@ -1,10 +1,12 @@
-const CACHE_NAME = 'lexilab-v2.0.0';
+const CACHE_NAME = 'lexilab-v2.1.0';
+const AUDIO_CACHE = 'lexilab-audio-v1';
 const ASSETS = [
   './',
   './index.html',
   './styles.css',
   './manifest.json',
   './data/vocab-data.js',
+  './data/distractors.js',
   './js/store.js',
   './js/speech.js',
   './js/docx-importer.js',
@@ -25,18 +27,39 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((k) => k !== CACHE_NAME && k !== AUDIO_CACHE)
+          .map((k) => caches.delete(k))
+      )
     )
   );
   self.clients.claim();
 });
 
-// Network-first with cache fallback for same-origin assets so GitHub Pages updates appear immediately
+// Cache-first for studio MP3 audio (cached lazily on first playback), network-first for app shell
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  if (url.pathname.includes('/audio/')) {
+    event.respondWith(
+      caches.open(AUDIO_CACHE).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req).then((res) => {
+            if (res && res.status === 200) {
+              cache.put(req, res.clone());
+            }
+            return res;
+          });
+        })
+      )
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(req)

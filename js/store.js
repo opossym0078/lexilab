@@ -17,7 +17,7 @@
     prefs: {
       theme: 'light',
       accent: 'en-GB',
-      rate: 0.95,
+      rate: 1.0,
       selectedDeck: 'all',
       fcDirection: 'en-ru',
       fcTyping: false,
@@ -42,6 +42,8 @@
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
       const def = defaultState();
+      const loadedPrefs = { ...def.prefs, ...(parsed.prefs || {}) };
+      if (loadedPrefs.rate === 0.95) loadedPrefs.rate = 1.0;
       return {
         ...def,
         ...parsed,
@@ -51,7 +53,7 @@
           days: { ...((parsed.stats && parsed.stats.days) || {}) },
           bestCombo: Number((parsed.stats && parsed.stats.bestCombo) || 0)
         },
-        prefs: { ...def.prefs, ...(parsed.prefs || {}) },
+        prefs: loadedPrefs,
         gist: { ...def.gist, ...(parsed.gist || {}) }
       };
     } catch (e) {

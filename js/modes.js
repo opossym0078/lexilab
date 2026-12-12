@@ -103,35 +103,191 @@
     return prefDir || 'en-ru';
   }
 
-  function buildTranslationOptions(card, allCards, dir) {
+  function cleanRuForQuiz(ru) {
+    const raw = (ru || '').trim();
+    if (!raw) return '';
+    // Strip parenthetical English hints / grammar notes (>=3 chars inside parens), preserving short markers like требовал(а)
+    let s = raw.replace(/\s*\([^)]{3,}\)/g, '');
+    s = s.replace(/\s+/g, ' ').replace(/^[\s,;:\-—]+|[\s,;:\-—]+$/g, '').trim();
+    return s || raw;
+  }
+
+  const RU_STOP = new Set([
+    'быть', 'этот', 'через', 'после', 'очень', 'всего', 'более', 'менее', 'один', 'двое',
+    'двух', 'свой', 'свои', 'кого', 'чего', 'либо', 'нибудь', 'между', 'перед', 'если',
+    'когда', 'чтобы', 'такой', 'всех', 'реакция', 'реакцию', 'реакции', 'раствор', 'раствора',
+    'суффикс', 'чувство', 'чувством', 'время', 'также', 'того', 'этого'
+  ]);
+
+  function ruStems(str) {
+    const out = new Set();
+    const words = (str || '').toLowerCase().match(/[а-яё]{4,}/g) || [];
+    for (const w of words) {
+      if (RU_STOP.has(w)) continue;
+      out.add(w.slice(0, Math.min(w.length, 5)));
+    }
+    return out;
+  }
+
+  function sharesRuMeaning(ruA, ruB) {
+    const a = ruStems(ruA);
+    const b = ruStems(ruB);
+    for (const s of a) {
+      if (b.has(s)) return true;
+    }
+    return false;
+  }
+
+  function getMorphProfile(str, isRu) {
+    const s = (str || '').trim().toLowerCase();
+    const words = s.split(/\s+/).filter(Boolean).length;
+    const slashes = (s.match(/\//g) || []).length;
+    const hasVs = /\bvs\b/.test(s);
+    if (isRu) {
+      const first = (s.match(/[а-яё]+/) || [''])[0];
+      return {
+        len: s.length,
+        words,
+        slashes,
+        hasVs,
+        isInf: /(ть|ться|ти|чь)$/.test(first),
+        isPast: /(л|ла|ло|ли|лся|лась|лось)$/.test(first),
+        isAdv: /(о|е|ски|и)$/.test(first) && words <= 2,
+        isPart: /(ющий|ащий|ящий|вший|нный|тый)$/.test(first),
+        prefix3: first.slice(0, 3)
+      };
+    }
+    const clean = s.replace(/^to\s+/, '');
+    return {
+      len: s.length,
+      words,
+      slashes,
+      hasVs,
+      startsTo: /^to\s+/.test(s),
+      endsEd: /ed\b/.test(clean),
+      endsIng: /ing\b/.test(clean),
+      endsLy: /ly\b/.test(clean),
+      endsS: /s\b/.test(clean) && !/ss\b/.test(clean),
+      prefix3: clean.slice(0, 3),
+      firstChar: clean[0] || ''
+    };
+  }
+
+  function posCompatible(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const pairs = new Set(['verb:phrasal', 'phrasal:verb', 'idiom:phrase', 'phrase:idiom', 'chem:phrase', 'phrase:chem']);
+    return pairs.has(`${a}:${b}`);
+  }
+
+  function scoreQuizCandidate(card, cand, dir) {
+    if (!cand || cand.id === card.id) return -1;
     const isEnPrompt = dir === 'en-ru';
-    const answerVal = isEnPrompt ? card.ru : card.en;
-    const seen = new Set([answerVal.trim().toLowerCase()]);
-    const sameDeck = allCards.filter((c) => c.id !== card.id && c.deck === card.deck);
-    const samePos = sameDeck.filter((c) => c.pos === card.pos);
-    const pool = shuffle(samePos.length >= 4 ? samePos : (sameDeck.length >= 4 ? sameDeck : allCards.filter((c) => c.id !== card.id)));
-    const distractors = [];
-    for (const c of pool) {
-      const val = isEnPrompt ? c.ru : c.en;
-      const norm = (val || '').trim().toLowerCase();
-      if (norm && !seen.has(norm)) {
-        seen.add(norm);
-        distractors.push(val);
-        if (distractors.length === 3) break;
+    const cardText = isEnPrompt ? cleanRuForQuiz(card.ru) : (card.en || '');
+    const candText = isEnPrompt ? cleanRuForQuiz(cand.ru) : (cand.en || '');
+    if (!cardText || !candText) return -1;
+    if (cardText.trim().toLowerCase() === candText.trim().toLowerCase()) return -1;
+
+    // Anti-synonym guard so two options are never both right
+    if (sharesRuMeaning(cleanRuForQuiz(card.ru), cleanRuForQuiz(cand.ru))) return -1;
+
+    let score = 0;
+    if (card.pos && cand.pos === card.pos) score += 40;
+    else if (posCompatible(card.pos, cand.pos)) score += 18;
+
+    if (card.section && cand.section === card.section) score += 24;
+    if (card.deck && cand.deck === card.deck) score += 12;
+
+    const pA = getMorphProfile(cardText, isEnPrompt);
+    const pB = getMorphProfile(candText, isEnPrompt);
+
+    if (pA.slashes === pB.slashes) score += pA.slashes > 0 ? 22 : 6;
+    else score -= 18;
+
+    if (pA.hasVs === pB.hasVs) score += pA.hasVs ? 22 : 0;
+    else score -= 24;
+
+    if (isEnPrompt) {
+      if (pA.isInf === pB.isInf) score += 10;
+      if (pA.isPast === pB.isPast) score += 10;
+      if (pA.isPart === pB.isPart) score += 8;
+    } else {
+      if (pA.startsTo === pB.startsTo) score += 12;
+      if (pA.endsEd === pB.endsEd) score += 10;
+      if (pA.endsIng === pB.endsIng) score += 10;
+      if (pA.endsLy === pB.endsLy) score += 10;
+      if (pA.firstChar && pA.firstChar === pB.firstChar) score += 5;
+      if (pA.prefix3 && pA.prefix3 === pB.prefix3) score += 6;
+    }
+
+    const lenDiff = Math.abs(pA.len - pB.len);
+    const wordDiff = Math.abs(pA.words - pB.words);
+    score += Math.max(0, 15 - Math.round(lenDiff * 0.4 + wordDiff * 3));
+    return score;
+  }
+
+  function buildQuizOptions(card, allCards, dir = 'en-ru') {
+    const isEnPrompt = dir === 'en-ru';
+    const answer = isEnPrompt ? cleanRuForQuiz(card.ru) : (card.en || '');
+    const seen = new Set([answer.trim().toLowerCase()]);
+
+    const rankedPool = [];
+    for (const cand of allCards) {
+      const s = scoreQuizCandidate(card, cand, dir);
+      if (s >= 0) {
+        const val = isEnPrompt ? cleanRuForQuiz(cand.ru) : cand.en;
+        rankedPool.push({ val, score: s });
       }
     }
-    if (distractors.length < 3) {
-      for (const c of shuffle(allCards.filter((x) => x.id !== card.id))) {
-        const val = isEnPrompt ? c.ru : c.en;
-        const norm = (val || '').trim().toLowerCase();
-        if (norm && !seen.has(norm)) {
-          seen.add(norm);
-          distractors.push(val);
+    rankedPool.sort((a, b) => b.score - a.score);
+
+    const distractors = [];
+    const curatedMap = window.VOCAB_DISTRACTORS || {};
+    const curated = isEnPrompt && Array.isArray(curatedMap[card.id]) ? curatedMap[card.id] : null;
+
+    if (curated && curated.length) {
+      const topPool = rankedPool.filter((x) => x.score >= 82 && !seen.has(x.val.trim().toLowerCase())).slice(0, 3);
+      const curatedShuffled = shuffle(curated);
+      if (topPool.length && Math.random() < 0.45) {
+        const sibling = topPool[Math.floor(Math.random() * topPool.length)].val;
+        const k = sibling.trim().toLowerCase();
+        if (!seen.has(k)) {
+          seen.add(k);
+          distractors.push(sibling);
+        }
+      }
+      for (const d of curatedShuffled) {
+        const k = (d || '').trim().toLowerCase();
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          distractors.push(d);
           if (distractors.length === 3) break;
         }
       }
     }
-    return shuffle([answerVal, ...distractors]);
+
+    if (distractors.length < 3) {
+      const topSlice = shuffle(rankedPool.slice(0, 8));
+      for (const item of topSlice.concat(rankedPool.slice(8))) {
+        const k = (item.val || '').trim().toLowerCase();
+        if (k && !seen.has(k)) {
+          seen.add(k);
+          distractors.push(item.val);
+          if (distractors.length === 3) break;
+        }
+      }
+    }
+
+    return {
+      answer,
+      options: shuffle([answer, ...distractors])
+    };
+  }
+
+  function preloadAround(queue, idx) {
+    if (!window.Speech || typeof Speech.preload !== 'function' || !Array.isArray(queue)) return;
+    if (queue[idx]) Speech.preload(queue[idx]);
+    if (queue[idx + 1]) Speech.preload(queue[idx + 1]);
   }
 
   const SPEAKER_SVG = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
@@ -149,6 +305,7 @@
     answered: false,
     isCorrect: false,
     picked: '',
+    answerVal: '',
     options: [],
     resolvedDir: 'en-ru',
     autoTimer: null
@@ -191,13 +348,19 @@
       spqState.isCorrect = false;
       spqState.picked = '';
       spqState.resolvedDir = pickDirection(prefs.sprintDir);
-      spqState.options = spqState.queue[0]
-        ? buildTranslationOptions(spqState.queue[0], Store.getAllCards(), spqState.resolvedDir)
-        : [];
+      if (spqState.queue[0]) {
+        const built = buildQuizOptions(spqState.queue[0], Store.getAllCards(), spqState.resolvedDir);
+        spqState.answerVal = built.answer;
+        spqState.options = built.options;
+      } else {
+        spqState.answerVal = '';
+        spqState.options = [];
+      }
     }
 
     const total = spqState.queue.length;
     const card = spqState.queue[spqState.idx];
+    preloadAround(spqState.queue, spqState.idx);
 
     const settingsHtml = `
       <div class="pop-row">
@@ -220,7 +383,9 @@
           Store.setPref('sprintDir', b.dataset.sdir);
           if (!spqState.answered && card) {
             spqState.resolvedDir = pickDirection(b.dataset.sdir);
-            spqState.options = buildTranslationOptions(card, Store.getAllCards(), spqState.resolvedDir);
+            const built = buildQuizOptions(card, Store.getAllCards(), spqState.resolvedDir);
+            spqState.answerVal = built.answer;
+            spqState.options = built.options;
           }
           renderSprint(root, deckId, false);
         });
@@ -261,7 +426,7 @@
     }
 
     const dir = spqState.resolvedDir;
-    const expectedAnswer = dir === 'en-ru' ? card.ru : card.en;
+    const expectedAnswer = spqState.answerVal || (dir === 'en-ru' ? cleanRuForQuiz(card.ru) : card.en);
 
     root.innerHTML = `
       <div class="quiz-card">
@@ -282,7 +447,7 @@
             </div>
           ` : `
             <div style="font-size:12.5px; color:var(--text-soft); margin-bottom:6px;">Выбери точный английский перевод:</div>
-            <h2 class="fc-word" style="font-size:clamp(21px, 3.2vw, 27px);">${esc(card.ru)}</h2>
+            <h2 class="fc-word" style="font-size:clamp(21px, 3.2vw, 27px);">${esc(cleanRuForQuiz(card.ru))}</h2>
           `}
         </div>
 
@@ -326,7 +491,14 @@
       spqState.picked = '';
       const nc = spqState.queue[spqState.idx];
       spqState.resolvedDir = pickDirection(Store.getState().prefs.sprintDir);
-      spqState.options = nc ? buildTranslationOptions(nc, Store.getAllCards(), spqState.resolvedDir) : [];
+      if (nc) {
+        const built = buildQuizOptions(nc, Store.getAllCards(), spqState.resolvedDir);
+        spqState.answerVal = built.answer;
+        spqState.options = built.options;
+      } else {
+        spqState.answerVal = '';
+        spqState.options = [];
+      }
       renderSprint(root, deckId, false);
     };
 
@@ -361,8 +533,11 @@
       }
     };
 
-    root.querySelector('#spqSpeak')?.addEventListener('click', () => Speech.speak(card.en));
-    root.querySelector('#spqSpeakFull')?.addEventListener('click', () => Speech.speak(card.example || card.en, { raw: Boolean(card.example) }));
+    root.querySelector('#spqSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
+    root.querySelector('#spqSpeakFull')?.addEventListener('click', () => {
+      if (card.example) Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true });
+      else Speech.speak(card.en, { cardId: card.id, kind: 'word' });
+    });
     root.querySelector('#spqNextBtn')?.addEventListener('click', nextQ);
 
     root.querySelectorAll('[data-spqopt]').forEach((b) => {
@@ -441,6 +616,7 @@
 
     const total = fcState.queue.length;
     const card = fcState.queue[fcState.idx];
+    preloadAround(fcState.queue, fcState.idx);
 
     const settingsHtml = `
       <div class="pop-row">
@@ -646,7 +822,7 @@
       srsBar?.classList.toggle('revealed', fcState.flipped);
       playFx('flip');
       if (fcState.flipped && dir === 'ru-en') {
-        Speech.speak(card.en);
+        Speech.speak(card.en, { cardId: card.id, kind: 'word' });
       }
     };
 
@@ -684,9 +860,9 @@
     });
 
     // Stop propagation on interactive controls inside the 3D card
-    root.querySelector('#fcSpeakFront')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en); });
-    root.querySelector('#fcSpeakBack')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en); });
-    root.querySelector('#fcSpeakEx')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.example, { raw: true }); });
+    root.querySelector('#fcSpeakFront')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en, { cardId: card.id, kind: 'word' }); });
+    root.querySelector('#fcSpeakBack')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.en, { cardId: card.id, kind: 'word' }); });
+    root.querySelector('#fcSpeakEx')?.addEventListener('click', (e) => { e.stopPropagation(); Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true }); });
     root.querySelector('#fcTypeWrap')?.addEventListener('click', (e) => e.stopPropagation());
 
     const typeInput = root.querySelector('#fcTypeInput');
@@ -751,7 +927,7 @@
         e.preventDefault();
         doFlip();
       } else if (e.key.toLowerCase() === 'a') {
-        Speech.speak(card.en);
+        Speech.speak(card.en, { cardId: card.id, kind: 'word' });
       } else if (fcState.flipped && ['1', '2', '3', '4'].includes(e.key)) {
         e.preventDefault();
         doRate(Number(e.key));
@@ -776,17 +952,47 @@
 
   function buildClozeOptions(card, allCards) {
     const target = card.cloze || card.en;
-    const sameDeck = allCards.filter((c) => c.id !== card.id && c.deck === card.deck && (c.cloze || c.en));
-    const samePos = sameDeck.filter((c) => c.pos === card.pos);
-    const pool = samePos.length >= 3 ? samePos : (sameDeck.length >= 3 ? sameDeck : allCards.filter((c) => c.id !== card.id));
-    const distractors = [];
+    const targetWords = target.trim().split(/\s+/).length;
+    const profA = getMorphProfile(target, false);
     const seen = new Set([normalizeEn(target)]);
-    for (const c of shuffle(pool)) {
+    const cardRuClean = cleanRuForQuiz(card.ru);
+
+    const scored = [];
+    for (const c of allCards) {
+      if (c.id === card.id) continue;
       const val = c.cloze || c.en;
+      if (!val) continue;
       const norm = normalizeEn(val);
+      if (!norm || seen.has(norm)) continue;
+      if (sharesRuMeaning(cardRuClean, cleanRuForQuiz(c.ru))) continue;
+
+      const profB = getMorphProfile(val, false);
+      let s = 0;
+      if (card.pos && c.pos === card.pos) s += 36;
+      else if (posCompatible(card.pos, c.pos)) s += 16;
+
+      if (profB.words === targetWords) s += 24;
+      else s -= Math.abs(profB.words - targetWords) * 10;
+
+      if (card.deck && c.deck === card.deck) s += 14;
+      if (card.section && c.section === card.section) s += 16;
+      if (profA.endsEd === profB.endsEd) s += 10;
+      if (profA.endsIng === profB.endsIng) s += 10;
+      if (profA.endsLy === profB.endsLy) s += 10;
+      if (profA.endsS === profB.endsS) s += 8;
+      if (profA.firstChar && profA.firstChar === profB.firstChar) s += 4;
+      if (profA.prefix3 && profA.prefix3 === profB.prefix3) s += 5;
+      s += Math.max(0, 14 - Math.round(Math.abs(profA.len - profB.len) * 0.6));
+      scored.push({ val, s });
+    }
+    scored.sort((a, b) => b.s - a.s);
+
+    const distractors = [];
+    for (const item of shuffle(scored.slice(0, 7)).concat(scored.slice(7))) {
+      const norm = normalizeEn(item.val);
       if (!seen.has(norm)) {
         seen.add(norm);
-        distractors.push(val);
+        distractors.push(item.val);
         if (distractors.length === 3) break;
       }
     }
@@ -843,6 +1049,7 @@
 
     const card = clState.queue[clState.idx];
     const total = clState.queue.length;
+    preloadAround(clState.queue, clState.idx);
     syncChrome({
       progressPct: card && total ? Math.round((clState.idx / total) * 100) : 100,
       metaText: card ? `${clState.idx + 1} / ${total} · ✓ ${clState.score}` : `Итог: ${clState.score}`,
@@ -888,7 +1095,7 @@
             <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
             <span class="badge">${esc(card.section)}</span>
           </div>
-          <span class="badge amber">${esc(card.ru)}</span>
+          <span class="badge amber">${esc(cleanRuForQuiz(card.ru))}</span>
         </div>
 
         <div class="cloze-sentence">${sentenceHtml}</div>
@@ -984,7 +1191,7 @@
       clState.hintLevel = Math.min(2, clState.hintLevel + 1);
       renderCloze(root, deckId, false);
     });
-    root.querySelector('#clSpeak')?.addEventListener('click', () => Speech.speak(card.example, { raw: true }));
+    root.querySelector('#clSpeak')?.addEventListener('click', () => Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true }));
     root.querySelector('#clNextBtn')?.addEventListener('click', next);
 
     window.onkeydown = (e) => {
@@ -1417,25 +1624,11 @@
     answered: false,
     isCorrect: false,
     userAnswer: '',
+    answerVal: '',
     options: [],
     playerRunning: false,
     playerTimer: null
   };
-
-  function buildRuOptions(card, allCards) {
-    const distractors = [];
-    const seen = new Set([card.ru.toLowerCase()]);
-    const pool = shuffle(allCards.filter((c) => c.id !== card.id));
-    for (const c of pool) {
-      const k = c.ru.toLowerCase();
-      if (!seen.has(k)) {
-        seen.add(k);
-        distractors.push(c.ru);
-        if (distractors.length === 3) break;
-      }
-    }
-    return shuffle([card.ru, ...distractors]);
-  }
 
   function stopRoadPlayer() {
     auState.playerRunning = false;
@@ -1465,10 +1658,17 @@
       auState.answered = false;
       auState.isCorrect = false;
       auState.userAnswer = '';
-      auState.options = auState.queue[0] ? buildRuOptions(auState.queue[0], Store.getAllCards()) : [];
+      if (auState.queue[0]) {
+        const built = buildQuizOptions(auState.queue[0], Store.getAllCards(), 'en-ru');
+        auState.answerVal = built.answer;
+        auState.options = built.options;
+      } else {
+        auState.answerVal = '';
+        auState.options = [];
+      }
     }
 
-    const rateBtns = [0.75, 0.95, 1.1].map((r) =>
+    const rateBtns = [0.75, 1.0, 1.15].map((r) =>
       `<button class="seg-btn ${prefs.rate === r ? 'active' : ''}" data-rateval="${r}">${r}x</button>`
     ).join('');
 
@@ -1489,6 +1689,7 @@
 
     const card = auState.queue[auState.idx];
     const total = auState.queue.length;
+    preloadAround(auState.queue, auState.idx);
     syncChrome({
       progressPct: card && total ? Math.round((auState.idx / total) * 100) : 100,
       metaText: card ? `${auState.idx + 1} / ${total}` : `Итог: ${auState.score}`,
@@ -1547,16 +1748,17 @@
         if (!auState.playerRunning) return;
         const c = auState.queue[auState.idx];
         if (!c) { stopRoadPlayer(); renderAudioSprint(root, deckId, false); return; }
-        await Speech.speak(c.en);
+        preloadAround(auState.queue, auState.idx);
+        await Speech.speak(c.en, { cardId: c.id, kind: 'word' });
         if (!auState.playerRunning) return;
         await new Promise((r) => { auState.playerTimer = setTimeout(r, 700); });
         if (!auState.playerRunning) return;
-        await Speech.speak(c.ru, { lang: 'ru-RU', rate: 1.05 });
+        await Speech.speak(cleanRuForQuiz(c.ru), { lang: 'ru-RU', rate: 1.05 });
         if (!auState.playerRunning) return;
         if (c.example) {
           await new Promise((r) => { auState.playerTimer = setTimeout(r, 500); });
           if (!auState.playerRunning) return;
-          await Speech.speak(c.example, { raw: true });
+          await Speech.speak(c.example, { cardId: c.id, kind: 'example', raw: true });
         }
         if (!auState.playerRunning) return;
         auState.playerTimer = setTimeout(() => {
@@ -1619,8 +1821,9 @@
           <div class="options-grid">
             ${auState.options.map((opt, i) => {
               let cls = 'opt-btn';
+              const exp = auState.answerVal || cleanRuForQuiz(card.ru);
               if (auState.answered) {
-                if (opt === card.ru) cls += ' correct';
+                if (opt === exp) cls += ' correct';
                 else if (opt === auState.userAnswer) cls += ' wrong';
               }
               return `<button class="${cls}" data-auopt="${esc(opt)}" ${auState.answered ? 'disabled' : ''}>
@@ -1663,17 +1866,18 @@
     };
 
     if (!auState.answered) {
-      speakWithRipple(card.en);
+      speakWithRipple(card.en, { cardId: card.id, kind: 'word' });
     }
 
-    orb?.addEventListener('click', () => speakWithRipple(card.en));
-    root.querySelector('#auPlaySlow')?.addEventListener('click', () => speakWithRipple(card.en, { rate: 0.7 }));
-    root.querySelector('#auPlayCtx')?.addEventListener('click', () => speakWithRipple(card.example, { raw: true }));
+    orb?.addEventListener('click', () => speakWithRipple(card.en, { cardId: card.id, kind: 'word' }));
+    root.querySelector('#auPlaySlow')?.addEventListener('click', () => speakWithRipple(card.en, { cardId: card.id, kind: 'word', rate: 0.7 }));
+    root.querySelector('#auPlayCtx')?.addEventListener('click', () => speakWithRipple(card.example, { cardId: card.id, kind: 'example', raw: true }));
 
     const answer = (val, isDict = false) => {
       if (auState.answered) return;
       auState.userAnswer = val;
-      auState.isCorrect = isDict ? matchAnswer(val, card.cloze, card.en) : val === card.ru;
+      const exp = auState.answerVal || cleanRuForQuiz(card.ru);
+      auState.isCorrect = isDict ? matchAnswer(val, card.cloze, card.en) : val === exp;
       auState.answered = true;
       if (auState.isCorrect) {
         auState.score += 1;
@@ -1692,7 +1896,14 @@
       auState.isCorrect = false;
       auState.userAnswer = '';
       const nc = auState.queue[auState.idx];
-      auState.options = nc ? buildRuOptions(nc, Store.getAllCards()) : [];
+      if (nc) {
+        const built = buildQuizOptions(nc, Store.getAllCards(), 'en-ru');
+        auState.answerVal = built.answer;
+        auState.options = built.options;
+      } else {
+        auState.answerVal = '';
+        auState.options = [];
+      }
       renderAudioSprint(root, deckId, false);
     };
 
@@ -1713,7 +1924,7 @@
     window.onkeydown = (e) => {
       if (shouldIgnoreKey(e)) return;
       if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') {
-        speakWithRipple(card.en);
+        speakWithRipple(card.en, { cardId: card.id, kind: 'word' });
       } else if (mode === 'choice' && !auState.answered && ['1', '2', '3', '4'].includes(e.key)) {
         const idx = Number(e.key) - 1;
         if (auState.options[idx] !== undefined) {
@@ -1946,7 +2157,7 @@
       chip.addEventListener('click', () => {
         const id = chip.dataset.chip;
         const card = spState.targets.find((c) => c.id === id);
-        if (card) Speech.speak(card.en);
+        if (card) Speech.speak(card.en, { cardId: card.id, kind: 'word' });
         if (spState.oralMode) {
           if (spState.manualUsed.has(id)) spState.manualUsed.delete(id);
           else spState.manualUsed.add(id);
@@ -1957,7 +2168,10 @@
     });
 
     root.querySelector('#spSpeakInsp')?.addEventListener('click', () => {
-      if (inspected) Speech.speak(inspected.example || inspected.en, { raw: Boolean(inspected.example) });
+      if (inspected) {
+        if (inspected.example) Speech.speak(inspected.example, { cardId: inspected.id, kind: 'example', raw: true });
+        else Speech.speak(inspected.en, { cardId: inspected.id, kind: 'word' });
+      }
     });
 
     const ta = root.querySelector('#spTextarea');
@@ -2060,6 +2274,8 @@
     renderNuances,
     renderAudioSprint,
     renderSpeakMode,
+    buildQuizOptions,
+    cleanRuForQuiz,
     cleanup: () => setCleanup(null),
     esc,
     highlightInSentence

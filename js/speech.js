@@ -1,11 +1,38 @@
-// Web Speech API wrapper with UK/US voice preference & clean cancellation
+// 3-Tier Lifelike Audio Engine: Studio Neural MP3s -> Online Human Dictionary Audio -> Upgraded Web Speech API + Web Audio Micro-FX
 (function () {
   const synth = window.speechSynthesis || null;
   let voices = [];
+  let voicesReadyPromise = null;
+
+  // Lazy lookup maps from base vocabulary dataset
+  let enToId = null;
+  let exToId = null;
+
+  function normKey(s) {
+    return (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
+  function ensureIndex() {
+    if (enToId) return;
+    enToId = new Map();
+    exToId = new Map();
+    const cards = (window.VOCAB_BASE && window.VOCAB_BASE.cards) || [];
+    for (const c of cards) {
+      if (c.id && c.en) {
+        const k = normKey(c.en);
+        if (!enToId.has(k)) enToId.set(k, c.id);
+      }
+      if (c.id && c.example) {
+        const ek = normKey(c.example);
+        if (!exToId.has(ek)) exToId.set(ek, c.id);
+      }
+    }
+  }
 
   function loadVoices() {
-    if (!synth) return;
+    if (!synth) return [];
     voices = synth.getVoices() || [];
+    return voices;
   }
 
   if (synth) {
@@ -15,13 +42,33 @@
     }
   }
 
+  function waitForVoices() {
+    if (!synth) return Promise.resolve([]);
+    if (loadVoices().length) return Promise.resolve(voices);
+    if (voicesReadyPromise) return voicesReadyPromise;
+    voicesReadyPromise = new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        resolve(loadVoices());
+      };
+      const prev = synth.onvoiceschanged;
+      synth.onvoiceschanged = () => {
+        if (typeof prev === 'function') prev();
+        if (loadVoices().length) finish();
+      };
+      setTimeout(finish, 350);
+    });
+    return voicesReadyPromise;
+  }
+
   function pickVoice(langPref) {
-    if (!voices.length && synth) loadVoices();
+    loadVoices();
     const target = langPref || (window.Store ? Store.getState().prefs.accent : 'en-GB');
     const langLower = target.toLowerCase();
     const baseLang = langLower.split('-')[0];
 
-    // Prefer natural / neural / Google / Microsoft voices
     const candidates = voices.filter((v) => (v.lang || '').toLowerCase().startsWith(langLower));
     const fallback = voices.filter((v) => (v.lang || '').toLowerCase().startsWith(baseLang));
     const pool = candidates.length ? candidates : fallback;
@@ -30,11 +77,10 @@
     const score = (v) => {
       const n = (v.name || '').toLowerCase();
       let s = 0;
-      if (n.includes('natural') || n.includes('neural') || n.includes('online')) s += 5;
-      if (n.includes('google')) s += 4;
-      if (n.includes('microsoft')) s += 3;
-      if (n.includes('libby') || n.includes('sonia') || n.includes('ryan') || n.includes('aria') || n.includes('guy')) s += 3;
-      if (v.localService) s += 1;
+      if (n.includes('online (natural)') || n.includes('natural') || n.includes('neural')) s += 12;
+      if (/(ava|andrew|emma|brian|sonia|libby|ryan|jenny|guy|aria|google uk|google us)/.test(n)) s += 7;
+      if (/(enhanced|premium|samantha|daniel|serena|karen)/.test(n)) s += 4;
+      if (/(david|zira|hazel|george|susan|mark|heera|ravi|espeak|compact)/.test(n)) s -= 8;
       return s;
     };
     return [...pool].sort((a, b) => score(b) - score(a))[0];
@@ -42,48 +88,220 @@
 
   function cleanForSpeech(text) {
     return (text || '')
-      .replace(/\/[^/]+\//g, '') // strip IPA
-      .replace(/\s*\([^)]*\)/g, '') // strip parenthetical hints like (something)
+      .replace(/\/[^/\s]+\//g, '')
+      .replace(/\bproject\s*\(verb\)/gi, 'to project')
+      .replace(/\s*\((?:verb|noun|adj|adv|pl\.|sg\.)\)/gi, '')
+      .replace(/\(([^)]+)\)/g, '$1')
       .replace(/\s*\/\s*/g, ', ')
+      .replace(/\bvs\.?\b/gi, ', versus, ')
+      .replace(/\bee\b/g, 'e e')
+      .replace(/°C/g, ' degrees Celsius')
       .replace(/\s+/g, ' ')
       .trim();
   }
 
-  function speak(text, opts = {}) {
-    return new Promise((resolve) => {
-      if (!synth) {
-        resolve(false);
-        return;
-      }
-      const cleaned = opts.raw ? text : cleanForSpeech(text);
-      if (!cleaned) { resolve(false); return; }
+  // Managed audio playback state (prevents overlapping voices on fast clicks)
+  let playbackToken = 0;
+  let currentAudio = null;
+  let pendingResolve = null;
+  let lastEngine = 'none';
+  const dictAudioCache = new Map();
+  const preloadedUrls = new Set();
 
+  function finishPending(val = false) {
+    if (pendingResolve) {
+      const r = pendingResolve;
+      pendingResolve = null;
+      r(val);
+    }
+  }
+
+  function stop() {
+    playbackToken += 1;
+    if (currentAudio) {
+      try {
+        currentAudio.onended = null;
+        currentAudio.onerror = null;
+        currentAudio.pause();
+        currentAudio.removeAttribute('src');
+        currentAudio.load();
+      } catch (_) {}
+      currentAudio = null;
+    }
+    if (synth) {
       try { synth.cancel(); } catch (_) {}
+    }
+    finishPending(false);
+  }
 
-      const u = new SpeechSynthesisUtterance(cleaned);
-      const lang = opts.lang || (window.Store ? Store.getState().prefs.accent : 'en-GB');
+  function playUrl(url, rate, token) {
+    return new Promise((resolve) => {
+      if (token !== playbackToken) { resolve(false); return; }
+      const audio = new Audio(url);
+      currentAudio = audio;
+      audio.playbackRate = Math.max(0.5, Math.min(2.0, Number(rate) || 1.0));
+      try { audio.preservesPitch = true; } catch (_) {}
+      try { audio.webkitPreservesPitch = true; } catch (_) {}
+
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (currentAudio === audio) currentAudio = null;
+        if (pendingResolve === resolveWait) pendingResolve = null;
+        resolve(ok);
+      };
+      const resolveWait = (v) => done(v);
+      pendingResolve = resolveWait;
+
+      audio.onended = () => done(true);
+      audio.onerror = () => done(false);
+
+      const p = audio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => done(false));
+      }
+    });
+  }
+
+  async function lookupDictionaryAudio(word, accKey) {
+    const cleanWord = (word || '').trim().toLowerCase();
+    if (!/^[a-z-]{2,28}$/.test(cleanWord)) return null;
+    if (navigator.onLine === false) return null;
+
+    const cacheKey = `${accKey}:${cleanWord}`;
+    if (dictAudioCache.has(cacheKey)) return dictAudioCache.get(cacheKey);
+
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1600);
+      const res = await fetch(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(cleanWord)}`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!res.ok) {
+        dictAudioCache.set(cacheKey, null);
+        return null;
+      }
+      const data = await res.json();
+      const urls = [];
+      for (const entry of data || []) {
+        for (const ph of entry.phonetics || []) {
+          if (ph.audio && /\.mp3(\?|$)/i.test(ph.audio)) urls.push(ph.audio);
+        }
+      }
+      const preferred = urls.find((u) => u.toLowerCase().includes(`-${accKey}.`)) || urls[0] || null;
+      dictAudioCache.set(cacheKey, preferred);
+      return preferred;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function speakWebSpeech(spokenText, lang, rate, token) {
+    if (!synth || token !== playbackToken) return false;
+    await waitForVoices();
+    if (token !== playbackToken) return false;
+
+    return new Promise((resolve) => {
+      try { synth.cancel(); } catch (_) {}
+      const u = new SpeechSynthesisUtterance(spokenText);
       u.lang = lang;
-      u.rate = opts.rate || (window.Store ? Store.getState().prefs.rate : 0.95);
+      u.rate = Number(rate) || 1.0;
       const v = pickVoice(lang);
       if (v) u.voice = v;
 
-      u.onend = () => resolve(true);
-      u.onerror = () => resolve(false);
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        if (pendingResolve === resolveWait) pendingResolve = null;
+        resolve(ok);
+      };
+      const resolveWait = (vOk) => done(vOk);
+      pendingResolve = resolveWait;
+
+      u.onend = () => done(true);
+      u.onerror = () => done(false);
       synth.speak(u);
     });
   }
 
-  function stop() {
-    if (synth) {
-      try { synth.cancel(); } catch (_) {}
+  async function speak(text, opts = {}) {
+    stop();
+    const token = playbackToken;
+    const rawStr = (text || '').trim();
+    if (!rawStr) return false;
+
+    const prefs = window.Store ? Store.getState().prefs : {};
+    const lang = opts.lang || prefs.accent || 'en-GB';
+    const rate = opts.rate || prefs.rate || 1.0;
+
+    // Russian translations in Road Player use Web Speech directly
+    if (lang.toLowerCase().startsWith('ru')) {
+      lastEngine = 'webspeech';
+      return speakWebSpeech(rawStr, lang, rate, token);
     }
+
+    ensureIndex();
+    const accKey = lang.toLowerCase().startsWith('en-us') ? 'us' : 'uk';
+
+    // Tier 1: Pre-generated studio Neural MP3
+    let cardId = opts.cardId || null;
+    const isExample = opts.kind === 'example' || (opts.raw && !cardId && exToId.has(normKey(rawStr)));
+    if (!cardId) {
+      cardId = isExample ? exToId.get(normKey(rawStr)) : enToId.get(normKey(rawStr));
+    }
+
+    if (cardId) {
+      const url = isExample ? `./audio/ex/${cardId}.mp3` : `./audio/${accKey}/${cardId}.mp3`;
+      const ok = await playUrl(url, rate, token);
+      if (ok) {
+        lastEngine = 'neural-mp3';
+        return true;
+      }
+      if (token !== playbackToken) return false;
+    }
+
+    // Tier 2: Real human speaker from dictionaryapi.dev for custom single words
+    const cleaned = opts.raw ? rawStr : cleanForSpeech(rawStr);
+    if (!cleaned || token !== playbackToken) return false;
+
+    if (!isExample && /^[a-zA-Z-]{2,28}$/.test(cleaned)) {
+      const dictUrl = await lookupDictionaryAudio(cleaned, accKey);
+      if (token !== playbackToken) return false;
+      if (dictUrl) {
+        const ok = await playUrl(dictUrl, rate, token);
+        if (ok) {
+          lastEngine = 'dict-mp3';
+          return true;
+        }
+        if (token !== playbackToken) return false;
+      }
+    }
+
+    // Tier 3: Upgraded Web Speech API fallback
+    lastEngine = 'webspeech';
+    return speakWebSpeech(cleaned, lang, rate, token);
+  }
+
+  function preload(card) {
+    if (!card || !card.id || card.custom) return;
+    ensureIndex();
+    if (!enToId.has(normKey(card.en))) return;
+    const prefs = window.Store ? Store.getState().prefs : {};
+    const accKey = (prefs.accent || 'en-GB').toLowerCase().startsWith('en-us') ? 'us' : 'uk';
+    const url = `./audio/${accKey}/${card.id}.mp3`;
+    if (preloadedUrls.has(url)) return;
+    preloadedUrls.add(url);
+    try { fetch(url).catch(() => {}); } catch (_) {}
   }
 
   window.Speech = {
-    isSupported: () => Boolean(synth),
+    isSupported: () => true,
     speak,
     stop,
-    cleanForSpeech
+    preload,
+    cleanForSpeech,
+    getEngineLabel: () => lastEngine
   };
 
   // Subtle zero-dependency Web Audio micro-FX

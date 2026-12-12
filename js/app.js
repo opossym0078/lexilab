@@ -10,6 +10,7 @@
 
   const homeWarmup = {
     card: null,
+    answer: '',
     options: [],
     answered: false,
     picked: '',
@@ -192,22 +193,14 @@
     const pool = priority.length ? priority : all;
     const card = pool[Math.floor(Math.random() * pool.length)];
 
-    const seen = new Set([card.ru.trim().toLowerCase()]);
-    const distractors = [];
-    const shuffled = [...all].sort(() => Math.random() - 0.5);
-    for (const c of shuffled) {
-      const k = (c.ru || '').trim().toLowerCase();
-      if (c.id !== card.id && k && !seen.has(k)) {
-        seen.add(k);
-        distractors.push(c.ru);
-        if (distractors.length === 3) break;
-      }
-    }
+    const built = Modes.buildQuizOptions(card, all, 'en-ru');
     homeWarmup.card = card;
-    homeWarmup.options = [card.ru, ...distractors].sort(() => Math.random() - 0.5);
+    homeWarmup.answer = built.answer;
+    homeWarmup.options = built.options;
     homeWarmup.answered = false;
     homeWarmup.picked = '';
     homeWarmup.isCorrect = false;
+    if (window.Speech && typeof Speech.preload === 'function') Speech.preload(card);
   }
 
   function renderWarmupInner(container) {
@@ -215,6 +208,7 @@
     if (!homeWarmup.card) pickWarmupQuestion();
     const card = homeWarmup.card;
     if (!card) { container.innerHTML = ''; return; }
+    const expectedAnswer = homeWarmup.answer || Modes.cleanRuForQuiz(card.ru);
 
     container.innerHTML = `
       <div class="warmup-top">
@@ -234,7 +228,7 @@
         ${homeWarmup.options.map((opt) => {
           let cls = 'opt-btn';
           if (homeWarmup.answered) {
-            if (opt === card.ru) cls += ' correct';
+            if (opt === expectedAnswer) cls += ' correct';
             else if (opt === homeWarmup.picked) cls += ' wrong';
           }
           return `<button class="${cls}" data-wuopt="${esc(opt)}" ${homeWarmup.answered ? 'disabled' : ''}>
@@ -244,7 +238,7 @@
       </div>
       ${homeWarmup.answered ? `
         <div class="feedback-banner ${homeWarmup.isCorrect ? 'ok' : 'bad'}" style="margin-top:12px;">
-          <strong>${homeWarmup.isCorrect ? 'Точно!' : `Ответ: ${esc(card.ru)}`}</strong>
+          <strong>${homeWarmup.isCorrect ? 'Точно!' : 'Запомни:'}</strong> ${esc(card.ru)}
           ${card.example ? `<div style="margin-top:4px; color:var(--text-muted); font-size:13px;">${Modes.highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
@@ -254,7 +248,7 @@
       ` : ''}
     `;
 
-    container.querySelector('#wuSpeak')?.addEventListener('click', () => Speech.speak(card.en));
+    container.querySelector('#wuSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
     container.querySelector('#wuOpenSprint')?.addEventListener('click', () => navigate('sprint', { deck: 'all' }));
     container.querySelector('#wuNext')?.addEventListener('click', () => {
       pickWarmupQuestion();
@@ -264,7 +258,7 @@
       b.addEventListener('click', () => {
         if (homeWarmup.answered) return;
         homeWarmup.picked = b.dataset.wuopt;
-        homeWarmup.isCorrect = homeWarmup.picked === card.ru;
+        homeWarmup.isCorrect = homeWarmup.picked === expectedAnswer;
         homeWarmup.answered = true;
         if (homeWarmup.isCorrect) {
           if (window.Fx) Fx.ok();
@@ -523,7 +517,7 @@
             ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
           </div>
           <div class="dict-actions">
-            <button class="icon-btn sm" data-speak="${esc(c.en)}" title="Озвучить">
+            <button class="icon-btn sm" data-speak="${esc(c.en)}" data-speakid="${esc(c.id)}" title="Озвучить">
               <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
             </button>
             <button class="icon-btn sm" data-edit="${esc(c.id)}" title="Редактировать">
@@ -535,7 +529,7 @@
     }).join('') : '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>';
 
     listEl.querySelectorAll('[data-speak]').forEach((b) => {
-      b.addEventListener('click', () => Speech.speak(b.dataset.speak));
+      b.addEventListener('click', () => Speech.speak(b.dataset.speak, { cardId: b.dataset.speakid, kind: 'word' }));
     });
     listEl.querySelectorAll('[data-edit]').forEach((b) => {
       b.addEventListener('click', () => {
