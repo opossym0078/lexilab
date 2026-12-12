@@ -195,11 +195,14 @@
     // Dark module
     setFunc(4 * version + 9, 8, 1);
 
-    // Alignment patterns
+    // Alignment patterns (skip only the 3 finder corners; edge alignments validly overlay timing lines)
     const pos = ALIGN_POS[version] || [];
-    for (const r0 of pos) {
-      for (const c0 of pos) {
-        if (func[r0][c0]) continue;
+    const lastIdx = pos.length - 1;
+    for (let i = 0; i < pos.length; i++) {
+      for (let j = 0; j < pos.length; j++) {
+        if ((i === 0 && j === 0) || (i === 0 && j === lastIdx) || (i === lastIdx && j === 0)) continue;
+        const r0 = pos[i];
+        const c0 = pos[j];
         for (let dr = -2; dr <= 2; dr++) {
           for (let dc = -2; dc <= 2; dc++) {
             const on = Math.abs(dr) === 2 || Math.abs(dc) === 2 || (dr === 0 && dc === 0);
