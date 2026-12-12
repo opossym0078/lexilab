@@ -83,6 +83,14 @@
     }
   }
 
+  function formatScoreMeta(ok, wrong, combo = 0) {
+    let html = `<span class="meta-ok" title="Верно">✓ ${ok}</span><span class="meta-sep">·</span><span class="meta-bad" title="Неверно">✕ ${wrong}</span>`;
+    if (combo >= 2) {
+      html += `<span class="meta-sep">·</span><span class="meta-combo" title="Серия">🔥×${combo}</span>`;
+    }
+    return html;
+  }
+
   function playFx(kind) {
     if (window.Fx && typeof window.Fx[kind] === 'function') {
       window.Fx[kind]();
@@ -400,9 +408,10 @@
 
     const pct = total ? Math.round((spqState.idx / total) * 100) : 0;
     const isCombo = spqState.combo >= 2;
+    const wrongCount = Math.max(0, spqState.answeredCount - spqState.score);
     syncChrome({
       progressPct: card ? pct : 100,
-      metaText: isCombo ? `🔥 ×${spqState.combo}` : `${Math.min(spqState.idx + 1, Math.max(1, total))} / ${total}`,
+      metaHtml: formatScoreMeta(spqState.score, wrongCount, spqState.combo),
       isCombo,
       settingsHtml,
       bindSettings
@@ -445,15 +454,11 @@
 
     root.innerHTML = `
       <div class="quiz-card">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <div class="card-top-row">
+          <div class="card-top-badges">
             <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-            <span class="badge">${esc(card.section)}</span>
           </div>
-          <div style="display:flex; align-items:center; gap:6px;">
-            <button class="btn sm known-btn" id="spqKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
-            <span class="badge ${isCombo ? 'amber' : ''}">${isCombo ? `🔥 Серия ×${spqState.combo}` : `Верно: ${spqState.score}`}</span>
-          </div>
+          <button class="btn sm known-btn" id="spqKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
         </div>
 
         <div class="sprint-prompt">
@@ -634,6 +639,8 @@
     typedVal: '',
     typedResult: null,
     doneCount: 0,
+    correctCount: 0,
+    wrongCount: 0,
     deckKey: ''
   };
 
@@ -672,6 +679,8 @@
       fcState.typedVal = '';
       fcState.typedResult = null;
       fcState.doneCount = 0;
+      fcState.correctCount = 0;
+      fcState.wrongCount = 0;
       fcState.resolvedDir = pickDirection(prefs.fcDirection);
     }
 
@@ -726,7 +735,7 @@
     const progressPct = total ? Math.round((fcState.idx / total) * 100) : 100;
     syncChrome({
       progressPct: card ? progressPct : 100,
-      metaText: card ? `${fcState.idx + 1} / ${total}` : `Готово · ${fcState.doneCount}`,
+      metaHtml: formatScoreMeta(fcState.correctCount, fcState.wrongCount),
       isCombo: false,
       settingsHtml,
       bindSettings
@@ -790,15 +799,12 @@
           <!-- FRONT FACE -->
           <div class="fc-face fc-front">
             <div class="fc-top">
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <div class="card-top-badges">
                 <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-                <span class="badge">${esc(card.section)}</span>
+                <span class="badge ${statusClass}">${statusLabels[status]}</span>
                 ${card.fix ? '<span class="badge amber">Поправка</span>' : ''}
               </div>
-              <div style="display:flex; align-items:center; gap:6px;">
-                <button class="btn sm known-btn" data-fcknown title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
-                <span class="badge ${statusClass}">${statusLabels[status]}</span>
-              </div>
+              <button class="btn sm known-btn" data-fcknown title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
             </div>
 
             <div class="fc-center">
@@ -820,20 +826,17 @@
               `}
             </div>
 
-            <div class="fc-flip-cue">Нажми на карточку или <kbd>Space</kbd>, чтобы перевернуть · ${scopeLabel}</div>
+            <div class="fc-flip-cue">Нажми на карточку · ${fcState.idx + 1}/${total} · ${scopeLabel}</div>
           </div>
 
           <!-- BACK FACE -->
           <div class="fc-face fc-back">
             <div class="fc-top">
-              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <div class="card-top-badges">
                 <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-                <span class="badge">${esc(card.section)}</span>
-              </div>
-              <div style="display:flex; align-items:center; gap:6px;">
-                <button class="btn sm known-btn" data-fcknown title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
                 <span class="badge ${statusClass}">${statusLabels[status]}</span>
               </div>
+              <button class="btn sm known-btn" data-fcknown title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
             </div>
 
             <div style="padding:12px 0;">
@@ -910,6 +913,8 @@
       Store.rateCard(card.id, rating);
       playFx(rating === 1 ? 'bad' : 'ok');
       fcState.doneCount += 1;
+      if (rating === 1) fcState.wrongCount += 1;
+      else fcState.correctCount += 1;
       if (rating === 1) {
         const insertAt = Math.min(fcState.queue.length, fcState.idx + 4);
         fcState.queue.splice(insertAt, 0, card);
@@ -1054,6 +1059,7 @@
     queue: [],
     idx: 0,
     score: 0,
+    wrong: 0,
     answered: false,
     isCorrect: false,
     userAnswer: '',
@@ -1133,6 +1139,7 @@
       clState.queue = shuffle(allDeckCards);
       clState.idx = 0;
       clState.score = 0;
+      clState.wrong = 0;
       clState.answered = false;
       clState.isCorrect = false;
       clState.userAnswer = '';
@@ -1163,7 +1170,7 @@
     preloadAround(clState.queue, clState.idx);
     syncChrome({
       progressPct: card && total ? Math.round((clState.idx / total) * 100) : 100,
-      metaText: card ? `${clState.idx + 1} / ${total} · ✓ ${clState.score}` : `Итог: ${clState.score}`,
+      metaHtml: formatScoreMeta(clState.score, clState.wrong),
       isCombo: false,
       settingsHtml,
       bindSettings
@@ -1195,17 +1202,19 @@
       <div class="study-inline-bar">
         <div class="segmented" id="clModeSeg">
           <button class="seg-btn ${mode === 'choice' ? 'active' : ''}" data-cm="choice">4 варианта</button>
-          <button class="seg-btn ${mode === 'type' ? 'active' : ''}" data-cm="type">Ввод с клавиатуры</button>
+          <button class="seg-btn ${mode === 'type' ? 'active' : ''}" data-cm="type">Ввод</button>
         </div>
-        <span class="badge">Верно: ${clState.score} / ${total}</span>
+        <span class="badge">${clState.idx + 1} / ${total}</span>
       </div>
 
       <div class="quiz-card">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
-          <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <div class="card-top-row">
+          <div class="card-top-badges">
             <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-            <span class="badge">${esc(card.section)}</span>
           </div>
+          <button class="btn sm known-btn" id="clKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
+        </div>
+        <div class="cloze-ru-hint">
           <span class="badge amber">${esc(cleanRuForQuiz(card.ru))}</span>
         </div>
 
@@ -1244,10 +1253,7 @@
             ${card.note ? `<div style="margin-top:6px; font-size:12.5px; color:var(--amber);">${esc(card.note)}</div>` : ''}
           </div>
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:10px; flex-wrap:wrap;">
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button class="btn sm subtle" id="clSpeak">${SPEAKER_SVG} Озвучить</button>
-              <button class="btn sm known-btn" id="clKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
-            </div>
+            <button class="btn sm subtle" id="clSpeak">${SPEAKER_SVG} Озвучить</button>
             <button class="btn primary" id="clNextBtn">Дальше →</button>
           </div>
         ` : ''}
@@ -1272,6 +1278,7 @@
         playFx('ok');
         Store.recordActivity(true);
       } else {
+        clState.wrong += 1;
         playFx('bad');
         Store.rateCard(card.id, 1);
       }
@@ -1369,13 +1376,17 @@
     mistakes: 0,
     edIdx: 0,
     edScore: 0,
+    edWrong: 0,
     edAnswered: null,
     scaleIdx: 0,
     scalePool: [],
     scaleSlots: [null, null, null, null],
     scaleChecked: false,
+    scaleOk: 0,
+    scaleWrong: 0,
     trapIdx: 0,
     trapScore: 0,
+    trapWrong: 0,
     trapAnswered: null
   };
 
@@ -1411,28 +1422,28 @@
     if (!nState.scalePool.length) initScale(0);
 
     let progressPct = 0;
-    let metaText = 'C2 Оттенки';
+    let metaHtml = '';
     if (nState.sub === 'match') {
       const set = m3.matchSets[nState.matchSetIdx];
       progressPct = Math.round((nState.matchedIds.size / Math.max(1, set.pairs.length)) * 100);
-      metaText = `${nState.matchedIds.size} / ${set.pairs.length} пар`;
+      metaHtml = formatScoreMeta(nState.matchedIds.size, nState.mistakes);
     } else if (nState.sub === 'eding') {
       const len = m3.edIng.length;
       const pos = (nState.edIdx % len) + 1;
       progressPct = Math.round((pos / len) * 100);
-      metaText = `${pos} / ${len}`;
+      metaHtml = formatScoreMeta(nState.edScore, nState.edWrong);
     } else if (nState.sub === 'scales') {
       const filled = nState.scaleSlots.filter(Boolean).length;
       progressPct = Math.round((filled / 4) * 100);
-      metaText = `Шкала ${nState.scaleIdx + 1} / ${m3.scales.length}`;
+      metaHtml = formatScoreMeta(nState.scaleOk, nState.scaleWrong);
     } else if (nState.sub === 'traps') {
       const len = m3.traps.length;
       const pos = (nState.trapIdx % len) + 1;
       progressPct = Math.round((pos / len) * 100);
-      metaText = `${pos} / ${len}`;
+      metaHtml = formatScoreMeta(nState.trapScore, nState.trapWrong);
     }
 
-    syncChrome({ progressPct, metaText, isCombo: false, settingsHtml: '' });
+    syncChrome({ progressPct, metaHtml, isCombo: false, settingsHtml: '' });
 
     const tabs = `
       <div class="study-inline-bar" style="justify-content:center; max-width:680px;">
@@ -1589,7 +1600,7 @@
         <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <span class="badge violet">${esc(item.tag)}</span>
-            <span class="badge">Вопрос ${(nState.trapIdx % list.length) + 1} / ${list.length} · Верно: ${nState.trapScore}</span>
+            <span class="badge">Вопрос ${(nState.trapIdx % list.length) + 1} / ${list.length}</span>
           </div>
           <div class="cloze-sentence">${esc(item.prompt)}</div>
           <div class="options-grid">
@@ -1669,7 +1680,7 @@
       const item = m3.edIng[nState.edIdx % m3.edIng.length];
       nState.edAnswered = val;
       const ok = nState.edAnswered === item.answer;
-      if (ok) { nState.edScore += 1; playFx('ok'); } else { playFx('bad'); }
+      if (ok) { nState.edScore += 1; playFx('ok'); } else { nState.edWrong += 1; playFx('bad'); }
       Store.recordActivity(ok);
       renderNuances(root);
     };
@@ -1708,6 +1719,7 @@
     root.querySelector('#scaleCheck')?.addEventListener('click', () => {
       nState.scaleChecked = true;
       const ok = nState.scaleSlots.every((x, i) => x && x.origIdx === i);
+      if (ok) nState.scaleOk += 1; else nState.scaleWrong += 1;
       playFx(ok ? 'ok' : 'bad');
       Store.recordActivity(ok);
       renderNuances(root);
@@ -1723,7 +1735,7 @@
       const item = m3.traps[nState.trapIdx % m3.traps.length];
       nState.trapAnswered = val;
       const ok = nState.trapAnswered === item.answer;
-      if (ok) { nState.trapScore += 1; playFx('ok'); } else { playFx('bad'); }
+      if (ok) { nState.trapScore += 1; playFx('ok'); } else { nState.trapWrong += 1; playFx('bad'); }
       Store.recordActivity(ok);
       renderNuances(root);
     };
@@ -1767,6 +1779,7 @@
     queue: [],
     idx: 0,
     score: 0,
+    wrong: 0,
     answered: false,
     isCorrect: false,
     userAnswer: '',
@@ -1856,6 +1869,7 @@
       auState.queue = shuffle(cards);
       auState.idx = 0;
       auState.score = 0;
+      auState.wrong = 0;
       auState.answered = false;
       auState.isCorrect = false;
       auState.userAnswer = '';
@@ -1893,7 +1907,8 @@
     preloadAround(auState.queue, auState.idx);
     syncChrome({
       progressPct: card && total ? Math.round((auState.idx / total) * 100) : 100,
-      metaText: card ? `${auState.idx + 1} / ${total}` : `Итог: ${auState.score}`,
+      metaText: mode === 'player' ? (card ? `${auState.idx + 1} / ${total}` : 'Готово') : '',
+      metaHtml: mode === 'player' ? '' : formatScoreMeta(auState.score, auState.wrong),
       isCombo: false,
       settingsHtml,
       bindSettings
@@ -1904,9 +1919,9 @@
         <div class="segmented" id="auModeSeg">
           <button class="seg-btn ${mode === 'choice' ? 'active' : ''}" data-am="choice">4 перевода</button>
           <button class="seg-btn ${mode === 'dictation' ? 'active' : ''}" data-am="dictation">Диктант</button>
-          <button class="seg-btn ${mode === 'player' ? 'active' : ''}" data-am="player">Плеер в дорогу</button>
+          <button class="seg-btn ${mode === 'player' ? 'active' : ''}" data-am="player">Плеер</button>
         </div>
-        ${!Speech.isSupported() ? '<span class="badge danger">Нет SpeechSynthesis</span>' : `<span class="badge">Скорость: ${prefs.rate}x</span>`}
+        ${!Speech.isSupported() ? '<span class="badge danger">Нет SpeechSynthesis</span>' : `<span class="badge">${prefs.rate}x</span>`}
       </div>
     `;
 
@@ -1933,9 +1948,12 @@
       root.innerHTML = `
         ${modeTabsHtml}
         <div class="quiz-card" style="text-align:center;">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-            <span class="badge">${auState.idx + 1} / ${total}</span>
+          <div class="card-top-row">
+            <div class="card-top-badges">
+              <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
+              <span class="badge">${auState.idx + 1} / ${total}</span>
+            </div>
+            <button class="btn sm known-btn" id="auPlayerKnown" title="Отметить как знакомое — убрать из плеера">${CHECK_SVG} Знаю</button>
           </div>
           <div class="audio-orb-wrap">
             <button class="audio-orb ${auState.playerRunning ? 'playing' : ''}" id="auPlayerToggle" aria-label="Старт/Пауза">
@@ -1951,7 +1969,6 @@
           ${card.example ? `<div class="example-box" style="text-align:left; margin-top:12px;"><span>${highlightInSentence(card.example, card.cloze || card.en)}</span></div>` : ''}
           <div style="display:flex; justify-content:center; gap:10px; margin-top:18px; flex-wrap:wrap;">
             <button class="btn subtle" id="auPrev">← Предыдущее</button>
-            <button class="btn sm known-btn" id="auPlayerKnown" title="Отметить как знакомое — убрать из плеера">${CHECK_SVG} Знаю</button>
             <button class="btn subtle" id="auNext">Следующее →</button>
           </div>
         </div>
@@ -2053,9 +2070,12 @@
     root.innerHTML = `
       ${modeTabsHtml}
       <div class="quiz-card">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
-          <span class="badge">${auState.idx + 1} / ${total} · Верно: ${auState.score}</span>
+        <div class="card-top-row">
+          <div class="card-top-badges">
+            <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
+            <span class="badge">${auState.idx + 1} / ${total}</span>
+          </div>
+          <button class="btn sm known-btn" id="auKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
         </div>
 
         <div class="audio-orb-wrap">
@@ -2099,8 +2119,7 @@
             </div>
             ${card.example ? `<div style="margin-top:6px; font-size:13px; color:var(--text-muted);">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
           </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:8px; flex-wrap:wrap;">
-            <button class="btn sm known-btn" id="auKnownBtn" title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
+          <div style="display:flex; justify-content:flex-end; align-items:center; margin-top:14px;">
             <button class="btn primary" id="auNextQ">Следующее →</button>
           </div>
         ` : ''}
@@ -2136,6 +2155,7 @@
         playFx('ok');
         Store.recordActivity(true);
       } else {
+        auState.wrong += 1;
         playFx('bad');
         Store.rateCard(card.id, 1);
       }
@@ -2194,8 +2214,20 @@
           renderAudioSprint(root, deckId, false);
         },
         () => {
-          if (auState.deckKey === deckId && !auState.queue.some((c) => c.id === card.id)) {
-            auState.queue.splice(Math.min(idxBefore, auState.queue.length), 0, card);
+          if (auState.deckKey === deckId) {
+            if (!auState.queue.some((c) => c.id === card.id)) {
+              auState.queue.splice(Math.min(idxBefore, auState.queue.length), 0, card);
+            }
+            auState.idx = Math.min(idxBefore, Math.max(0, auState.queue.length - 1));
+            auState.answered = false;
+            auState.isCorrect = false;
+            auState.userAnswer = '';
+            const restored = auState.queue[auState.idx];
+            if (restored) {
+              const built = buildQuizOptions(restored, Store.getAllCards(), 'en-ru');
+              auState.answerVal = built.answer;
+              auState.options = built.options;
+            }
           }
           App.refreshCurrentView(false);
         }

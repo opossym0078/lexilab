@@ -92,13 +92,10 @@
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', prefs.theme === 'dark' ? '#0A0E1A' : '#4255FF');
 
-    const accLabel = prefs.accent === 'en-US' ? 'US' : 'UK';
-    const accBtn = document.getElementById('accentToggle');
-    if (accBtn) accBtn.textContent = accLabel;
-
-    const fxOn = prefs.soundFx !== false;
-    document.getElementById('fxIconOn')?.classList.toggle('hidden', !fxOn);
-    document.getElementById('fxIconOff')?.classList.toggle('hidden', fxOn);
+    const topPop = document.getElementById('topSettingsPopover');
+    if (topPop && !topPop.classList.contains('hidden')) {
+      renderTopSettingsPopover();
+    }
 
     if (window.LexiLabApp && typeof window.LexiLabApp.setDark === 'function') {
       try { window.LexiLabApp.setDark(prefs.theme === 'dark'); } catch (_) {}
@@ -156,15 +153,110 @@
     const btn = document.getElementById('studySettingsBtn');
     if (pop) pop.classList.add('hidden');
     if (btn) btn.setAttribute('aria-expanded', 'false');
+
+    const topPop = document.getElementById('topSettingsPopover');
+    const topBtn = document.getElementById('topSettingsBtn');
+    if (topPop) topPop.classList.add('hidden');
+    if (topBtn) topBtn.setAttribute('aria-expanded', 'false');
   }
 
-  function updateStudyChrome({ progressPct = 0, metaText = '', isCombo = false, settingsHtml = '', bindSettings = null } = {}) {
+  function renderTopSettingsPopover() {
+    const pop = document.getElementById('topSettingsPopover');
+    if (!pop) return;
+    const prefs = Store.getState().prefs;
+    const theme = prefs.theme === 'dark' ? 'dark' : 'light';
+    const accent = prefs.accent === 'en-US' ? 'en-US' : 'en-GB';
+    const rate = Number(prefs.rate) || 1.0;
+    const dailyGoal = Number(prefs.dailyGoal) || 20;
+
+    pop.innerHTML = `
+      <div class="pop-row">
+        <span class="pop-label">Тема</span>
+        <div class="segmented" id="topThemeSeg">
+          <button type="button" class="seg-btn ${theme === 'light' ? 'active' : ''}" data-themeval="light">Светлая</button>
+          <button type="button" class="seg-btn ${theme === 'dark' ? 'active' : ''}" data-themeval="dark">Тёмная</button>
+        </div>
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Акцент озвучки</span>
+        <div class="segmented" id="topAccentSeg">
+          <button type="button" class="seg-btn ${accent === 'en-GB' ? 'active' : ''}" data-accval="en-GB">UK</button>
+          <button type="button" class="seg-btn ${accent === 'en-US' ? 'active' : ''}" data-accval="en-US">US</button>
+        </div>
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Скорость речи</span>
+        <div class="segmented" id="topRateSeg">
+          ${[0.75, 1.0, 1.15].map((r) => `<button type="button" class="seg-btn ${rate === r ? 'active' : ''}" data-rateval="${r}">${r}x</button>`).join('')}
+        </div>
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Цель дня</span>
+        <div class="segmented" id="topGoalSeg">
+          ${[10, 20, 30, 50].map((g) => `<button type="button" class="seg-btn ${dailyGoal === g ? 'active' : ''}" data-goalval="${g}">${g}</button>`).join('')}
+        </div>
+      </div>
+      <label class="pop-switch">
+        <span>Звуки интерфейса</span>
+        <input type="checkbox" id="topFxToggle" ${prefs.soundFx !== false ? 'checked' : ''} />
+      </label>
+      <label class="pop-switch">
+        <span>Автопереход в спринте</span>
+        <input type="checkbox" id="topAutoNextToggle" ${prefs.sprintAutoNext !== false ? 'checked' : ''} />
+      </label>
+    `;
+
+    pop.querySelectorAll('#topThemeSeg .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        Store.setPref('theme', b.dataset.themeval);
+        applyThemeAndAccent();
+      });
+    });
+    pop.querySelectorAll('#topAccentSeg .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        Store.setPref('accent', b.dataset.accval);
+        applyThemeAndAccent();
+        toast(`Озвучка: ${b.dataset.accval === 'en-GB' ? 'британский (UK)' : 'американский (US)'}`);
+      });
+    });
+    pop.querySelectorAll('#topRateSeg .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        Store.setPref('rate', Number(b.dataset.rateval));
+        renderTopSettingsPopover();
+        toast(`Скорость речи: ${b.dataset.rateval}x`);
+      });
+    });
+    pop.querySelectorAll('#topGoalSeg .seg-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        const g = Number(b.dataset.goalval);
+        Store.setPref('dailyGoal', g);
+        updateGlobalBadges();
+        updateHomeGoalRing();
+        renderTopSettingsPopover();
+        toast(`Цель дня: ${g} повторений`);
+      });
+    });
+    pop.querySelector('#topFxToggle')?.addEventListener('change', (e) => {
+      Store.setPref('soundFx', e.target.checked);
+      toast(e.target.checked ? 'Звуки интерфейса включены' : 'Звуки интерфейса выключены');
+    });
+    pop.querySelector('#topAutoNextToggle')?.addEventListener('change', (e) => {
+      Store.setPref('sprintAutoNext', e.target.checked);
+    });
+  }
+
+  function updateStudyChrome({ progressPct = 0, metaText = '', metaHtml = '', isCombo = false, settingsHtml = '', bindSettings = null } = {}) {
     const fill = document.getElementById('studyProgressFill');
     if (fill) fill.style.width = `${Math.max(0, Math.min(100, progressPct))}%`;
 
     const meta = document.getElementById('studyMetaPill');
     if (meta) {
-      meta.textContent = metaText;
+      if (metaHtml) {
+        meta.innerHTML = metaHtml;
+      } else {
+        meta.textContent = metaText;
+      }
+      meta.classList.toggle('hidden', !metaHtml && !metaText);
       meta.classList.toggle('combo', Boolean(isCombo));
     }
 
@@ -187,17 +279,20 @@
 
   function syncStudyHeaderControls() {
     const selEl = document.getElementById('studyDeckSelect');
+    const modeTitleEl = document.getElementById('studyModeTitle');
     if (selEl) {
       if (currentView === 'nuances') {
         selEl.classList.add('hidden');
+        if (modeTitleEl) modeTitleEl.classList.remove('hidden');
       } else {
         selEl.classList.remove('hidden');
+        if (modeTitleEl) modeTitleEl.classList.add('hidden');
         const sel = Store.getState().prefs.selectedDeck || 'all';
         const decks = Store.getAllDecks();
         const hardCount = Store.getStudyCards('hard').length;
         const fixCount = Store.getStudyCards('fixes').length;
         const opts = [
-          { id: 'all', label: `Все колоды (${Store.getStudyCards('all').length})` },
+          { id: 'all', label: `Колоды (${Store.getStudyCards('all').length})` },
           ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getStudyCards(d.id).length})` })),
           ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : []),
           ...(fixCount > 0 ? [{ id: 'fixes', label: `Поправки (${fixCount})` }] : [])
@@ -206,7 +301,7 @@
       }
     }
 
-    document.querySelectorAll('#studyModeTabs .study-tab').forEach((t) => {
+    document.querySelectorAll('#studyModeTabs .study-tab, #studyBottomTabs .study-btab').forEach((t) => {
       t.classList.toggle('active', t.dataset.mode === currentView);
     });
   }
@@ -595,7 +690,7 @@
           <p>6 тренажёров под любую задачу — от 1-минутного спринта до C2-оттенков</p>
         </div>
       </div>
-      <div class="mode-pills-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
+      <div class="mode-pills-grid modes-hub-grid">
         ${items.map((m) => `
           <button class="mode-tile" data-go="${m.id}">
             <div class="mode-icon" style="background:${m.bg}; color:${m.color};">${m.svg}</div>
@@ -902,7 +997,8 @@
       return true;
     }
     const pop = document.getElementById('studySettingsPopover');
-    if (pop && !pop.classList.contains('hidden')) {
+    const topPop = document.getElementById('topSettingsPopover');
+    if ((pop && !pop.classList.contains('hidden')) || (topPop && !topPop.classList.contains('hidden'))) {
       closeSettingsPopover();
       return true;
     }
@@ -1412,23 +1508,49 @@
       Store.setPref('selectedDeck', e.target.value);
       renderCurrentView(true);
     });
-    document.querySelectorAll('#studyModeTabs .study-tab').forEach((tab) => {
+    document.querySelectorAll('#studyModeTabs .study-tab, #studyBottomTabs .study-btab').forEach((tab) => {
       tab.addEventListener('click', () => navigate(tab.dataset.mode));
     });
 
     const settingsBtn = document.getElementById('studySettingsBtn');
     const settingsPop = document.getElementById('studySettingsPopover');
+    const topSettingsBtn = document.getElementById('topSettingsBtn');
+    const topSettingsPop = document.getElementById('topSettingsPopover');
+
+    topSettingsBtn?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!topSettingsPop) return;
+      const willOpen = topSettingsPop.classList.contains('hidden');
+      closeSettingsPopover();
+      if (willOpen) {
+        renderTopSettingsPopover();
+        topSettingsPop.classList.remove('hidden');
+        topSettingsBtn.setAttribute('aria-expanded', 'true');
+      }
+    });
+
     settingsBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
       if (!settingsPop) return;
       const willOpen = settingsPop.classList.contains('hidden');
-      settingsPop.classList.toggle('hidden', !willOpen);
-      settingsBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      closeSettingsPopover();
+      if (willOpen) {
+        settingsPop.classList.remove('hidden');
+        settingsBtn.setAttribute('aria-expanded', 'true');
+      }
     });
     document.addEventListener('click', (e) => {
-      if (!settingsPop || settingsPop.classList.contains('hidden')) return;
-      if (!settingsPop.contains(e.target) && e.target !== settingsBtn && !settingsBtn.contains(e.target)) {
-        closeSettingsPopover();
+      if (settingsPop && !settingsPop.classList.contains('hidden')) {
+        if (!settingsPop.contains(e.target) && e.target !== settingsBtn && !settingsBtn?.contains(e.target)) {
+          settingsPop.classList.add('hidden');
+          settingsBtn?.setAttribute('aria-expanded', 'false');
+        }
+      }
+      if (topSettingsPop && !topSettingsPop.classList.contains('hidden')) {
+        if (!topSettingsPop.contains(e.target) && e.target !== topSettingsBtn && !topSettingsBtn?.contains(e.target)) {
+          topSettingsPop.classList.add('hidden');
+          topSettingsBtn?.setAttribute('aria-expanded', 'false');
+        }
       }
     });
     document.addEventListener('keydown', (e) => {
@@ -1463,30 +1585,6 @@
         if (e.target && ['BUTTON', 'A'].includes(e.target.tagName)) return;
         Speech.speak(homeWarmup.card.en, { cardId: homeWarmup.card.id, kind: 'word' });
       }
-    });
-
-    // Sound FX toggle
-    document.getElementById('fxToggle')?.addEventListener('click', () => {
-      const cur = Store.getState().prefs.soundFx !== false;
-      Store.setPref('soundFx', !cur);
-      applyThemeAndAccent();
-      toast(!cur ? 'Микрозвуки включены' : 'Микрозвуки выключены');
-    });
-
-    // Theme toggle
-    document.getElementById('themeToggle')?.addEventListener('click', () => {
-      const cur = Store.getState().prefs.theme;
-      Store.setPref('theme', cur === 'dark' ? 'light' : 'dark');
-      applyThemeAndAccent();
-    });
-
-    // Accent toggle (UK / US)
-    document.getElementById('accentToggle')?.addEventListener('click', () => {
-      const cur = Store.getState().prefs.accent;
-      const next = cur === 'en-GB' ? 'en-US' : 'en-GB';
-      Store.setPref('accent', next);
-      applyThemeAndAccent();
-      toast(`Озвучка: ${next === 'en-GB' ? 'британский (UK)' : 'американский (US)'}`);
     });
 
     // Modal close
