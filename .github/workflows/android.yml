@@ -96,10 +96,19 @@ jobs:
 
           cat > android/settings.gradle <<'EOF'
           pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
+              repositories {
+                  google()
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
           }
           dependencyResolutionManagement {
-              repositories { google(); mavenCentral() }
+              repositories {
+                  google()
+                  maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
+                  mavenCentral()
+              }
           }
           rootProject.name = 'LexiLab'
           include ':app'
@@ -111,6 +120,7 @@ jobs:
 
           cat > android/gradle.properties <<'EOF'
           org.gradle.jvmargs=-Xmx2g
+          org.gradle.workers.max=2
           android.useAndroidX=true
           EOF
 
