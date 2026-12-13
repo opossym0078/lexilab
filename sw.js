@@ -1,5 +1,5 @@
-const CACHE_NAME = 'lexilab-v2.4.0';
-const AUDIO_CACHE = 'lexilab-audio-v1';
+const CACHE_NAME = 'lexilab-v2.5.0';
+const AUDIO_CACHE = 'lexilab-audio-v2';
 const ASSETS = [
   './',
   './index.html',

@@ -236,10 +236,73 @@
     return score;
   }
 
+  const RECENT_DIST_KEY = 'lexilab_recent_dist_v1';
+  let recentDistCache = null;
+
+  function loadRecentDist() {
+    if (recentDistCache) return recentDistCache;
+    recentDistCache = {};
+    try {
+      const raw = localStorage.getItem(RECENT_DIST_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') recentDistCache = parsed;
+      }
+    } catch (_) {}
+    return recentDistCache;
+  }
+
+  function saveRecentDist() {
+    if (!recentDistCache) return;
+    try {
+      const keys = Object.keys(recentDistCache);
+      if (keys.length > 900) {
+        for (const k of keys.slice(0, keys.length - 700)) {
+          delete recentDistCache[k];
+        }
+      }
+      localStorage.setItem(RECENT_DIST_KEY, JSON.stringify(recentDistCache));
+    } catch (_) {}
+  }
+
+  function getRecentDistractors(cardId, dir) {
+    if (!cardId) return [];
+    const store = loadRecentDist();
+    const arr = store[`${cardId}:${dir}`];
+    return Array.isArray(arr) ? arr : [];
+  }
+
+  function recordRecentDistractors(cardId, dir, picked, normFn) {
+    if (!cardId || !Array.isArray(picked) || !picked.length) return;
+    const store = loadRecentDist();
+    const key = `${cardId}:${dir}`;
+    const prev = Array.isArray(store[key]) ? store[key] : [];
+    const added = picked.map((v) => normFn(v)).filter(Boolean);
+    const next = [...prev.filter((x) => !added.includes(x)), ...added].slice(-6);
+    store[key] = next;
+    saveRecentDist();
+  }
+
+  function splitFreshRecent(items, getVal, normFn, recentList) {
+    const recentOrder = new Map();
+    recentList.forEach((k, idx) => recentOrder.set(k, idx));
+    const fresh = [];
+    const recent = [];
+    for (const item of items) {
+      const k = normFn(getVal(item));
+      if (!k) continue;
+      if (recentOrder.has(k)) recent.push({ item, age: recentOrder.get(k) });
+      else fresh.push(item);
+    }
+    recent.sort((a, b) => a.age - b.age);
+    return { fresh, recent: recent.map((x) => x.item) };
+  }
+
   function buildQuizOptions(card, allCards, dir = 'en-ru') {
     const isEnPrompt = dir === 'en-ru';
     const answer = isEnPrompt ? cleanRuForQuiz(card.ru) : (card.en || '');
-    const seen = new Set([answer.trim().toLowerCase()]);
+    const normFn = (s) => (isEnPrompt ? (s || '').trim().toLowerCase() : normalizeEn(s));
+    const seen = new Set([normFn(answer)]);
 
     const rankedPool = [];
     for (const cand of allCards) {
@@ -251,42 +314,87 @@
     }
     rankedPool.sort((a, b) => b.score - a.score);
 
+    const curatedMap = isEnPrompt ? (window.VOCAB_DISTRACTORS || {}) : (window.VOCAB_EN_DISTRACTORS || {});
+    const curatedRaw = Array.isArray(curatedMap[card.id]) ? curatedMap[card.id] : [];
+    const curatedNorms = new Set(curatedRaw.map(normFn));
+
+    const siblingThreshold = isEnPrompt ? 76 : 72;
+    const topSiblings = [];
+    const sibSeen = new Set(seen);
+    for (const x of rankedPool) {
+      if (x.score < siblingThreshold) break;
+      const k = normFn(x.val);
+      if (k && !sibSeen.has(k) && !curatedNorms.has(k)) {
+        sibSeen.add(k);
+        topSiblings.push(x.val);
+        if (topSiblings.length === 8) break;
+      }
+    }
+
+    const recentList = getRecentDistractors(card.id, dir);
+    const curSplit = splitFreshRecent(curatedRaw, (x) => x, normFn, recentList);
+    const sibSplit = splitFreshRecent(topSiblings, (x) => x, normFn, recentList);
+
     const distractors = [];
-    const curatedMap = window.VOCAB_DISTRACTORS || {};
-    const curated = isEnPrompt && Array.isArray(curatedMap[card.id]) ? curatedMap[card.id] : null;
+    const chosenRuStems = new Set();
+    const canAdd = (val, checkRuOverlap = false) => {
+      const k = normFn(val);
+      if (!k || seen.has(k)) return false;
+      if (checkRuOverlap && isEnPrompt) {
+        for (const st of ruStems(val)) {
+          if (chosenRuStems.has(st)) return false;
+        }
+      }
+      return true;
+    };
+    const pushVal = (val) => {
+      seen.add(normFn(val));
+      if (isEnPrompt) {
+        for (const st of ruStems(val)) chosenRuStems.add(st);
+      }
+      distractors.push(val);
+    };
 
-    if (curated && curated.length) {
-      const topPool = rankedPool.filter((x) => x.score >= 82 && !seen.has(x.val.trim().toLowerCase())).slice(0, 3);
-      const curatedShuffled = shuffle(curated);
-      if (topPool.length && Math.random() < 0.45) {
-        const sibling = topPool[Math.floor(Math.random() * topPool.length)].val;
-        const k = sibling.trim().toLowerCase();
-        if (!seen.has(k)) {
-          seen.add(k);
-          distractors.push(sibling);
-        }
-      }
-      for (const d of curatedShuffled) {
-        const k = (d || '').trim().toLowerCase();
-        if (k && !seen.has(k)) {
-          seen.add(k);
-          distractors.push(d);
-          if (distractors.length === 3) break;
-        }
-      }
+    const freshSibs = shuffle(sibSplit.fresh);
+    const freshCur = shuffle(curSplit.fresh);
+
+    let siblingQuota = 0;
+    if (freshSibs.length >= 2) {
+      const r = Math.random();
+      siblingQuota = r < 0.2 ? 2 : (r < 0.75 ? 1 : 0);
+    } else if (freshSibs.length === 1) {
+      siblingQuota = Math.random() < 0.6 ? 1 : 0;
     }
 
-    if (distractors.length < 3) {
-      const topSlice = shuffle(rankedPool.slice(0, 8));
-      for (const item of topSlice.concat(rankedPool.slice(8))) {
-        const k = (item.val || '').trim().toLowerCase();
-        if (k && !seen.has(k)) {
-          seen.add(k);
-          distractors.push(item.val);
-          if (distractors.length === 3) break;
-        }
-      }
+    for (const s of freshSibs) {
+      if (distractors.length >= siblingQuota) break;
+      if (canAdd(s, true)) pushVal(s);
     }
+
+    // Prefer fresh curated without overlapping Russian stems among options, then allow any fresh curated
+    for (const d of freshCur) {
+      if (distractors.length === 3) break;
+      if (canAdd(d, true)) pushVal(d);
+    }
+    for (const d of freshCur) {
+      if (distractors.length === 3) break;
+      if (canAdd(d, false)) pushVal(d);
+    }
+
+    // Fallback cascade: remaining fresh siblings -> oldest recent curated -> oldest recent siblings -> full ranked pool
+    const fallbacks = [
+      ...freshSibs,
+      ...curSplit.recent,
+      ...sibSplit.recent,
+      ...shuffle(rankedPool.slice(0, 10)).map((x) => x.val),
+      ...rankedPool.slice(10).map((x) => x.val)
+    ];
+    for (const val of fallbacks) {
+      if (distractors.length === 3) break;
+      if (canAdd(val, false)) pushVal(val);
+    }
+
+    recordRecentDistractors(card.id, dir, distractors, normFn);
 
     return {
       answer,
@@ -1104,15 +1212,73 @@
     }
     scored.sort((a, b) => b.s - a.s);
 
-    const distractors = [];
-    for (const item of shuffle(scored.slice(0, 7)).concat(scored.slice(7))) {
-      const norm = normalizeEn(item.val);
-      if (!seen.has(norm)) {
-        seen.add(norm);
-        distractors.push(item.val);
-        if (distractors.length === 3) break;
+    const baseEn = (card.en || '').replace(/\([^)]*\)/g, '').trim();
+    const profBase = getMorphProfile(baseEn, false);
+    const clozeMatchesBase =
+      normalizeEn(target) === normalizeEn(baseEn) ||
+      (profA.words === profBase.words &&
+        profA.endsEd === profBase.endsEd &&
+        profA.endsIng === profBase.endsIng &&
+        profA.endsLy === profBase.endsLy &&
+        profA.endsS === profBase.endsS);
+
+    const enCuratedMap = window.VOCAB_EN_DISTRACTORS || {};
+    const targetStartsUpper = /^[A-Z]/.test(target.trim());
+    const curatedPool = [];
+    if (clozeMatchesBase && Array.isArray(enCuratedMap[card.id])) {
+      for (const rawOpt of enCuratedMap[card.id]) {
+        let cleaned = (rawOpt || '').replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+        if (!cleaned) continue;
+        if (targetStartsUpper && /^[a-z]/.test(cleaned)) {
+          cleaned = cleaned[0].toUpperCase() + cleaned.slice(1);
+        }
+        curatedPool.push(cleaned);
       }
     }
+
+    const recentList = getRecentDistractors(card.id, 'cloze');
+    const topNeighborVals = scored.slice(0, 12).map((x) => x.val);
+    const neighSplit = splitFreshRecent(topNeighborVals, (x) => x, normalizeEn, recentList);
+    const curSplit = splitFreshRecent(curatedPool, (x) => x, normalizeEn, recentList);
+
+    const freshNeighbors = shuffle(neighSplit.fresh);
+    const freshCurated = shuffle(curSplit.fresh);
+
+    const distractors = [];
+    const pushIfNew = (val) => {
+      const norm = normalizeEn(val);
+      if (norm && !seen.has(norm)) {
+        seen.add(norm);
+        distractors.push(val);
+        return true;
+      }
+      return false;
+    };
+
+    if (freshCurated.length) {
+      const nQuota = freshNeighbors.length ? (Math.random() < 0.65 ? 1 : 2) : 0;
+      for (const v of freshNeighbors) {
+        if (distractors.length >= nQuota) break;
+        pushIfNew(v);
+      }
+      for (const v of freshCurated) {
+        if (distractors.length === 3) break;
+        pushIfNew(v);
+      }
+    }
+
+    const fallbackOrder = [
+      ...freshNeighbors,
+      ...curSplit.recent,
+      ...neighSplit.recent,
+      ...scored.slice(12).map((x) => x.val)
+    ];
+    for (const v of fallbackOrder) {
+      if (distractors.length === 3) break;
+      pushIfNew(v);
+    }
+
+    recordRecentDistractors(card.id, 'cloze', distractors, normalizeEn);
     return shuffle([target, ...distractors]);
   }
 
@@ -1375,6 +1541,8 @@
     wrongPair: null,
     mistakes: 0,
     edIdx: 0,
+    edLastIdx: -1,
+    edOptions: [],
     edScore: 0,
     edWrong: 0,
     edAnswered: null,
@@ -1385,6 +1553,8 @@
     scaleOk: 0,
     scaleWrong: 0,
     trapIdx: 0,
+    trapLastIdx: -1,
+    trapOptions: [],
     trapScore: 0,
     trapWrong: 0,
     trapAnswered: null
@@ -1506,18 +1676,23 @@
       `;
     } else if (nState.sub === 'eding') {
       const list = m3.edIng;
-      const item = list[nState.edIdx % list.length];
+      const curEdIdx = nState.edIdx % list.length;
+      const item = list[curEdIdx];
+      if (nState.edLastIdx !== curEdIdx || !nState.edOptions.length) {
+        nState.edLastIdx = curEdIdx;
+        nState.edOptions = shuffle(item.options);
+      }
       const ans = nState.edAnswered;
       const sentence = esc(item.prompt).replace('___', `<span class="cloze-blank ${ans ? (ans === item.answer ? 'ok' : 'bad') : ''}">${ans ? esc(item.answer) : '_______'}</span>`);
       bodyHtml = `
         <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-            <span class="badge primary">Вопрос ${(nState.edIdx % list.length) + 1} / ${list.length}</span>
+            <span class="badge primary">Вопрос ${curEdIdx + 1} / ${list.length}</span>
             <span class="badge amber">${esc(item.ru)}</span>
           </div>
           <div class="cloze-sentence">${sentence}</div>
           <div class="options-grid">
-            ${item.options.map((opt, i) => {
+            ${nState.edOptions.map((opt, i) => {
               let cls = 'opt-btn';
               if (ans) {
                 if (opt === item.answer) cls += ' correct';
@@ -1594,17 +1769,22 @@
       `;
     } else if (nState.sub === 'traps') {
       const list = m3.traps;
-      const item = list[nState.trapIdx % list.length];
+      const curTrapIdx = nState.trapIdx % list.length;
+      const item = list[curTrapIdx];
+      if (nState.trapLastIdx !== curTrapIdx || !nState.trapOptions.length) {
+        nState.trapLastIdx = curTrapIdx;
+        nState.trapOptions = shuffle(item.options);
+      }
       const ans = nState.trapAnswered;
       bodyHtml = `
         <div class="quiz-card">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <span class="badge violet">${esc(item.tag)}</span>
-            <span class="badge">Вопрос ${(nState.trapIdx % list.length) + 1} / ${list.length}</span>
+            <span class="badge">Вопрос ${curTrapIdx + 1} / ${list.length}</span>
           </div>
           <div class="cloze-sentence">${esc(item.prompt)}</div>
           <div class="options-grid">
-            ${item.options.map((opt, i) => {
+            ${nState.trapOptions.map((opt, i) => {
               let cls = 'opt-btn';
               if (ans) {
                 if (opt === item.answer) cls += ' correct';
@@ -1750,18 +1930,16 @@
     window.onkeydown = (e) => {
       if (shouldIgnoreKey(e)) return;
       if (nState.sub === 'eding') {
-        const item = m3.edIng[nState.edIdx % m3.edIng.length];
         if (!nState.edAnswered && ['1', '2', '3', '4'].includes(e.key)) {
-          const opt = item.options[Number(e.key) - 1];
+          const opt = nState.edOptions[Number(e.key) - 1];
           if (opt !== undefined) { e.preventDefault(); pickEd(opt); }
         } else if (nState.edAnswered && (e.key === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
           nextEd();
         }
       } else if (nState.sub === 'traps') {
-        const item = m3.traps[nState.trapIdx % m3.traps.length];
         if (!nState.trapAnswered && ['1', '2', '3', '4'].includes(e.key)) {
-          const opt = item.options[Number(e.key) - 1];
+          const opt = nState.trapOptions[Number(e.key) - 1];
           if (opt !== undefined) { e.preventDefault(); pickTrap(opt); }
         } else if (nState.trapAnswered && (e.key === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
