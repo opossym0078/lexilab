@@ -91,10 +91,26 @@
     return html;
   }
 
-  function playFx(kind) {
+  function playFx(kind, arg) {
     if (window.Fx && typeof window.Fx[kind] === 'function') {
-      window.Fx[kind]();
+      window.Fx[kind](arg);
     }
+  }
+
+  function hideDrawer() {
+    if (window.App && typeof window.App.hideCheckDrawer === 'function') {
+      window.App.hideCheckDrawer();
+    }
+  }
+
+  function showDrawer(cfg) {
+    if (window.App && typeof window.App.showCheckDrawer === 'function') {
+      window.App.showCheckDrawer(cfg);
+    }
+  }
+
+  function isDrawerOpen() {
+    return Boolean(window.App && typeof window.App.isDrawerOpen === 'function' && window.App.isDrawerOpen());
   }
 
   // Cleanup hook when leaving a view (only runs when switching away to a DIFFERENT mode)
@@ -450,6 +466,7 @@
   function renderSprint(root, deckId, forceReset = false) {
     setCleanup('sprint', () => {
       clearSprintTimer();
+      hideDrawer();
       Speech.stop();
       window.onkeydown = null;
     });
@@ -457,6 +474,7 @@
     const prefs = Store.getState().prefs;
     if (forceReset || spqState.deckKey !== deckId || spqState.queue.length === 0) {
       clearSprintTimer();
+      hideDrawer();
       spqState.deckKey = deckId;
       spqState.queue = buildSprintQueue(deckId);
       spqState.idx = 0;
@@ -521,6 +539,7 @@
       progressPct: card ? pct : 100,
       metaHtml: formatScoreMeta(spqState.score, wrongCount, spqState.combo),
       isCombo,
+      comboCount: spqState.combo,
       settingsHtml,
       bindSettings
     });
@@ -595,27 +614,13 @@
             </button>`;
           }).join('')}
         </div>
-
-        ${spqState.answered ? `
-          <div class="feedback-banner ${spqState.isCorrect ? 'ok' : 'bad'}">
-            <strong>${spqState.isCorrect ? (spqState.combo >= 3 ? `Верно! Серия ×${spqState.combo}` : 'Верно!') : `Запомни: ${esc(expectedAnswer)}`}</strong>
-            <div style="margin-top:4px; color:var(--text);">
-              <strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
-            </div>
-            ${card.example ? `<div style="margin-top:6px; color:var(--text-muted); font-size:13px;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
-            ${card.note ? `<div style="margin-top:5px; color:var(--amber); font-size:12.5px;">${esc(card.note)}</div>` : ''}
-          </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:8px; flex-wrap:wrap;">
-            <button class="btn sm subtle" id="spqSpeakFull">${SPEAKER_SVG} Озвучить</button>
-            <button class="btn primary" id="spqNextBtn">Дальше →</button>
-          </div>
-        ` : ''}
       </div>
       <div class="kbd-hint">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> дальше</div>
     `;
 
     const nextQ = () => {
       clearSprintTimer();
+      hideDrawer();
       spqState.idx += 1;
       spqState.answered = false;
       spqState.isCorrect = false;
@@ -647,32 +652,44 @@
         Store.updateBestCombo(spqState.combo);
         Store.recordActivity(true);
         if (spqState.combo > 0 && spqState.combo % 5 === 0) {
-          playFx('milestone');
+          playFx('milestone', spqState.combo);
           App.toast(`Отличная серия: ×${spqState.combo}!`);
         } else {
-          playFx('ok');
+          playFx('ok', spqState.combo);
         }
         renderSprint(root, deckId, false);
+        showDrawer({
+          ok: true,
+          title: spqState.combo >= 3 ? `Верно! Серия ×${spqState.combo}` : 'Верно!',
+          detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.example ? `<div style="margin-top:4px; font-size:13px; opacity:0.88;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}${card.note ? `<div style="margin-top:3px; font-size:12px; opacity:0.85;">${esc(card.note)}</div>` : ''}`,
+          audioText: card.example || card.en,
+          audioOpts: card.example ? { cardId: card.id, kind: 'example', raw: true } : { cardId: card.id, kind: 'word' },
+          onContinue: nextQ
+        });
         if (Store.getState().prefs.sprintAutoNext !== false) {
-          spqState.autoTimer = setTimeout(nextQ, 850);
+          spqState.autoTimer = setTimeout(nextQ, 900);
         }
       } else {
         spqState.combo = 0;
         playFx('bad');
         Store.rateCard(card.id, 1);
         renderSprint(root, deckId, false);
+        showDrawer({
+          ok: false,
+          title: `Запомни: ${expectedAnswer}`,
+          detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.example ? `<div style="margin-top:4px; font-size:13px; opacity:0.88;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}${card.note ? `<div style="margin-top:3px; font-size:12px; opacity:0.85;">${esc(card.note)}</div>` : ''}`,
+          audioText: card.example || card.en,
+          audioOpts: card.example ? { cardId: card.id, kind: 'example', raw: true } : { cardId: card.id, kind: 'word' },
+          onContinue: nextQ
+        });
       }
     };
 
     root.querySelector('#spqSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
-    root.querySelector('#spqSpeakFull')?.addEventListener('click', () => {
-      if (card.example) Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true });
-      else Speech.speak(card.en, { cardId: card.id, kind: 'word' });
-    });
-    root.querySelector('#spqNextBtn')?.addEventListener('click', nextQ);
     root.querySelector('#spqKnownBtn')?.addEventListener('click', () => {
       clearSprintTimer();
-      playFx('ok');
+      hideDrawer();
+      playFx('ok', spqState.combo);
       const idxBefore = spqState.idx;
       App.markKnownWithUndo(
         card,
@@ -728,7 +745,7 @@
         }
       } else if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') {
         Speech.speak(card.en, { cardId: card.id, kind: 'word' });
-      } else if (spqState.answered && (e.key === 'Enter' || e.code === 'Space')) {
+      } else if (spqState.answered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         nextQ();
       }
@@ -1168,6 +1185,7 @@
     idx: 0,
     score: 0,
     wrong: 0,
+    combo: 0,
     answered: false,
     isCorrect: false,
     userAnswer: '',
@@ -1293,6 +1311,7 @@
 
   function renderCloze(root, deckId, forceReset = false) {
     setCleanup('cloze', () => {
+      hideDrawer();
       Speech.stop();
       window.onkeydown = null;
     });
@@ -1301,11 +1320,13 @@
     const allDeckCards = Store.getStudyCards(deckId).filter((c) => c.example && c.cloze && c.example.toLowerCase().includes(c.cloze.toLowerCase()));
 
     if (forceReset || clState.deckKey !== deckId || clState.queue.length === 0) {
+      hideDrawer();
       clState.deckKey = deckId;
       clState.queue = shuffle(allDeckCards);
       clState.idx = 0;
       clState.score = 0;
       clState.wrong = 0;
+      clState.combo = 0;
       clState.answered = false;
       clState.isCorrect = false;
       clState.userAnswer = '';
@@ -1336,8 +1357,9 @@
     preloadAround(clState.queue, clState.idx);
     syncChrome({
       progressPct: card && total ? Math.round((clState.idx / total) * 100) : 100,
-      metaHtml: formatScoreMeta(clState.score, clState.wrong),
-      isCombo: false,
+      metaHtml: formatScoreMeta(clState.score, clState.wrong, clState.combo),
+      isCombo: clState.combo >= 2,
+      comboCount: clState.combo,
       settingsHtml,
       bindSettings
     });
@@ -1409,20 +1431,6 @@
             ` : ''}
           </div>
         `}
-
-        ${clState.answered ? `
-          <div class="feedback-banner ${clState.isCorrect ? 'ok' : 'bad'}">
-            <strong>${clState.isCorrect ? 'Верно!' : `Правильный ответ: ${esc(target)}`}</strong>
-            <div style="margin-top:4px; color:var(--text);">
-              <strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
-            </div>
-            ${card.note ? `<div style="margin-top:6px; font-size:12.5px; color:var(--amber);">${esc(card.note)}</div>` : ''}
-          </div>
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:14px; gap:10px; flex-wrap:wrap;">
-            <button class="btn sm subtle" id="clSpeak">${SPEAKER_SVG} Озвучить</button>
-            <button class="btn primary" id="clNextBtn">Дальше →</button>
-          </div>
-        ` : ''}
       </div>
       <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
@@ -1434,24 +1442,8 @@
       });
     });
 
-    const submit = (val) => {
-      if (clState.answered) return;
-      clState.userAnswer = val;
-      clState.isCorrect = matchAnswer(val, target, card.en);
-      clState.answered = true;
-      if (clState.isCorrect) {
-        clState.score += 1;
-        playFx('ok');
-        Store.recordActivity(true);
-      } else {
-        clState.wrong += 1;
-        playFx('bad');
-        Store.rateCard(card.id, 1);
-      }
-      renderCloze(root, deckId, false);
-    };
-
     const next = () => {
+      hideDrawer();
       clState.idx += 1;
       clState.answered = false;
       clState.isCorrect = false;
@@ -1462,26 +1454,57 @@
       renderCloze(root, deckId, false);
     };
 
+    const submit = (val) => {
+      if (clState.answered) return;
+      clState.userAnswer = val;
+      clState.isCorrect = matchAnswer(val, target, card.en);
+      clState.answered = true;
+      if (clState.isCorrect) {
+        clState.score += 1;
+        clState.combo += 1;
+        Store.updateBestCombo(clState.combo);
+        if (clState.combo > 0 && clState.combo % 5 === 0) playFx('milestone', clState.combo);
+        else playFx('ok', clState.combo);
+        Store.recordActivity(true);
+      } else {
+        clState.wrong += 1;
+        clState.combo = 0;
+        playFx('bad');
+        Store.rateCard(card.id, 1);
+      }
+      renderCloze(root, deckId, false);
+      showDrawer({
+        ok: clState.isCorrect,
+        title: clState.isCorrect ? (clState.combo >= 3 ? `Верно! Серия ×${clState.combo}` : 'Верно!') : `Правильный ответ: ${target}`,
+        detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.note ? `<div style="margin-top:4px; font-size:12.5px; opacity:0.85;">${esc(card.note)}</div>` : ''}`,
+        audioText: card.example,
+        audioOpts: { cardId: card.id, kind: 'example', raw: true },
+        onContinue: next
+      });
+    };
+
     root.querySelectorAll('[data-opt]').forEach((b) => {
       b.addEventListener('click', () => submit(b.dataset.opt));
     });
 
     const inp = root.querySelector('#clInput');
-    if (inp && !clState.answered) {
+    if (inp && !clState.answered && window.innerWidth > 760) {
       inp.focus();
-      inp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); submit(inp.value); }
-      });
     }
-    root.querySelector('#clSubmitBtn')?.addEventListener('click', () => submit(inp ? inp.value : ''));
+    inp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); inp.blur(); submit(inp.value); }
+    });
+    root.querySelector('#clSubmitBtn')?.addEventListener('click', () => {
+      if (inp) inp.blur();
+      submit(inp ? inp.value : '');
+    });
     root.querySelector('#clHintBtn')?.addEventListener('click', () => {
       clState.hintLevel = Math.min(2, clState.hintLevel + 1);
       renderCloze(root, deckId, false);
     });
-    root.querySelector('#clSpeak')?.addEventListener('click', () => Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true }));
-    root.querySelector('#clNextBtn')?.addEventListener('click', next);
     root.querySelector('#clKnownBtn')?.addEventListener('click', () => {
-      playFx('ok');
+      hideDrawer();
+      playFx('ok', clState.combo);
       const idxBefore = clState.idx;
       App.markKnownWithUndo(
         card,
@@ -1521,7 +1544,7 @@
           e.preventDefault();
           submit(clState.options[idx]);
         }
-      } else if (clState.answered && (e.key === 'Enter' || e.code === 'Space')) {
+      } else if (clState.answered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         next();
       }
@@ -1583,6 +1606,7 @@
 
   function renderNuances(root) {
     setCleanup('nuances', () => {
+      hideDrawer();
       Speech.stop();
       window.onkeydown = null;
     });
@@ -1665,13 +1689,6 @@
               }).join('')}
             </div>
           </div>
-
-          ${allDone ? `
-            <div class="feedback-banner ok" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-              <span><strong>Отлично!</strong> Все пары собраны (ошибок: ${nState.mistakes}).</span>
-              <button class="btn sm primary" id="mNextSet">Следующий набор →</button>
-            </div>
-          ` : ''}
         </div>
       `;
     } else if (nState.sub === 'eding') {
@@ -1704,21 +1721,12 @@
               </button>`;
             }).join('')}
           </div>
-          ${ans ? `
-            <div class="feedback-banner ${ans === item.answer ? 'ok' : 'bad'}">
-              <strong>${ans === item.answer ? 'Точно!' : `Верно: ${esc(item.answer)}`}</strong> — ${esc(item.explain)}
-            </div>
-            <div style="text-align:right; margin-top:14px;">
-              <button class="btn primary" id="edNextBtn">Следующий →</button>
-            </div>
-          ` : ''}
         </div>
       `;
     } else if (nState.sub === 'scales') {
       const sc = m3.scales[nState.scaleIdx];
       const usedSet = new Set(nState.scaleSlots.filter(Boolean).map((x) => x.en));
       const allFilled = nState.scaleSlots.every(Boolean);
-      const isPerfect = nState.scaleChecked && nState.scaleSlots.every((x, i) => x && x.origIdx === i);
 
       bodyHtml = `
         <div class="quiz-card">
@@ -1750,19 +1758,10 @@
             }).join('')}
           </div>
 
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-top:18px; gap:10px; flex-wrap:wrap;">
-            <button class="btn sm subtle" id="scaleReset">Сбросить</button>
-            ${!nState.scaleChecked ? `
+          ${!nState.scaleChecked ? `
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-top:18px; gap:10px; flex-wrap:wrap;">
+              <button class="btn sm subtle" id="scaleReset">Сбросить</button>
               <button class="btn primary" id="scaleCheck" ${allFilled ? '' : 'disabled'}>Проверить порядок</button>
-            ` : `
-              <button class="btn primary" id="scaleNext">Следующая шкала →</button>
-            `}
-          </div>
-
-          ${nState.scaleChecked ? `
-            <div class="feedback-banner ${isPerfect ? 'ok' : 'bad'}">
-              <strong>${isPerfect ? 'Идеальная градация!' : 'Эталонная шкала:'}</strong>
-              <div style="margin-top:4px;">${sc.items.map((x, i) => `${i + 1}. <b>${esc(x.en)}</b> (${esc(x.ru)})`).join(' → ')}</div>
             </div>
           ` : ''}
         </div>
@@ -1796,15 +1795,6 @@
               </button>`;
             }).join('')}
           </div>
-          ${ans ? `
-            <div class="feedback-banner ${ans === item.answer ? 'ok' : 'bad'}">
-              <strong>${ans === item.answer ? 'Точно!' : `Правильно: ${esc(item.answer)}`}</strong>
-              <div style="margin-top:4px; color:var(--text);">${esc(item.explain)}</div>
-            </div>
-            <div style="text-align:right; margin-top:14px;">
-              <button class="btn primary" id="trapNextBtn">Следующая ловушка →</button>
-            </div>
-          ` : ''}
         </div>
       `;
     }
@@ -1813,6 +1803,7 @@
 
     root.querySelectorAll('#nuanceSubSeg .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
+        hideDrawer();
         nState.sub = btn.dataset.sub;
         renderNuances(root);
       });
@@ -1820,7 +1811,7 @@
 
     // Match
     root.querySelectorAll('[data-mset]').forEach((b) => {
-      b.addEventListener('click', () => { initMatchBoard(Number(b.dataset.mset)); renderNuances(root); });
+      b.addEventListener('click', () => { hideDrawer(); initMatchBoard(Number(b.dataset.mset)); renderNuances(root); });
     });
     root.querySelectorAll('[data-left]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -1833,28 +1824,45 @@
       b.addEventListener('click', () => {
         if (nState.selectedLeft === null) return;
         const r = Number(b.dataset.right);
+        const set = m3.matchSets[nState.matchSetIdx];
         if (r === nState.selectedLeft) {
           nState.matchedIds.add(r);
           nState.selectedLeft = null;
           nState.wrongPair = null;
           playFx('ok');
           Store.recordActivity(true);
+          renderNuances(root);
+          if (nState.matchedIds.size === set.pairs.length) {
+            showDrawer({
+              ok: true,
+              title: 'Отлично! Все пары собраны',
+              detailHtml: `Ошибок в наборе: ${nState.mistakes}`,
+              btnText: 'Следующий набор',
+              onContinue: () => {
+                hideDrawer();
+                initMatchBoard(nState.matchSetIdx + 1);
+                renderNuances(root);
+              }
+            });
+          }
         } else {
           nState.mistakes += 1;
           nState.wrongPair = { l: nState.selectedLeft, r };
           playFx('bad');
           Store.recordActivity(false);
           setTimeout(() => { nState.wrongPair = null; renderNuances(root); }, 420);
+          renderNuances(root);
         }
-        renderNuances(root);
       });
-    });
-    root.querySelector('#mNextSet')?.addEventListener('click', () => {
-      initMatchBoard(nState.matchSetIdx + 1);
-      renderNuances(root);
     });
 
     // -ed/-ing
+    const nextEd = () => {
+      hideDrawer();
+      nState.edIdx += 1;
+      nState.edAnswered = null;
+      renderNuances(root);
+    };
     const pickEd = (val) => {
       if (nState.edAnswered) return;
       const item = m3.edIng[nState.edIdx % m3.edIng.length];
@@ -1863,14 +1871,14 @@
       if (ok) { nState.edScore += 1; playFx('ok'); } else { nState.edWrong += 1; playFx('bad'); }
       Store.recordActivity(ok);
       renderNuances(root);
-    };
-    const nextEd = () => {
-      nState.edIdx += 1;
-      nState.edAnswered = null;
-      renderNuances(root);
+      showDrawer({
+        ok,
+        title: ok ? 'Точно!' : `Верно: ${item.answer}`,
+        detailHtml: esc(item.explain),
+        onContinue: nextEd
+      });
     };
     root.querySelectorAll('[data-edopt]').forEach((b) => b.addEventListener('click', () => pickEd(b.dataset.edopt)));
-    root.querySelector('#edNextBtn')?.addEventListener('click', nextEd);
 
     // Scales
     root.querySelectorAll('[data-pool]').forEach((b) => {
@@ -1898,18 +1906,32 @@
     });
     root.querySelector('#scaleCheck')?.addEventListener('click', () => {
       nState.scaleChecked = true;
+      const sc = m3.scales[nState.scaleIdx];
       const ok = nState.scaleSlots.every((x, i) => x && x.origIdx === i);
       if (ok) nState.scaleOk += 1; else nState.scaleWrong += 1;
       playFx(ok ? 'ok' : 'bad');
       Store.recordActivity(ok);
       renderNuances(root);
-    });
-    root.querySelector('#scaleNext')?.addEventListener('click', () => {
-      initScale(nState.scaleIdx + 1);
-      renderNuances(root);
+      showDrawer({
+        ok,
+        title: ok ? 'Идеальная градация!' : 'Эталонная шкала:',
+        detailHtml: sc.items.map((x, i) => `${i + 1}. <b>${esc(x.en)}</b> (${esc(x.ru)})`).join(' → '),
+        btnText: 'Следующая шкала',
+        onContinue: () => {
+          hideDrawer();
+          initScale(nState.scaleIdx + 1);
+          renderNuances(root);
+        }
+      });
     });
 
     // Traps
+    const nextTrap = () => {
+      hideDrawer();
+      nState.trapIdx += 1;
+      nState.trapAnswered = null;
+      renderNuances(root);
+    };
     const pickTrap = (val) => {
       if (nState.trapAnswered) return;
       const item = m3.traps[nState.trapIdx % m3.traps.length];
@@ -1918,14 +1940,14 @@
       if (ok) { nState.trapScore += 1; playFx('ok'); } else { nState.trapWrong += 1; playFx('bad'); }
       Store.recordActivity(ok);
       renderNuances(root);
-    };
-    const nextTrap = () => {
-      nState.trapIdx += 1;
-      nState.trapAnswered = null;
-      renderNuances(root);
+      showDrawer({
+        ok,
+        title: ok ? 'Точно!' : `Правильно: ${item.answer}`,
+        detailHtml: esc(item.explain),
+        onContinue: nextTrap
+      });
     };
     root.querySelectorAll('[data-topt]').forEach((b) => b.addEventListener('click', () => pickTrap(b.dataset.topt)));
-    root.querySelector('#trapNextBtn')?.addEventListener('click', nextTrap);
 
     window.onkeydown = (e) => {
       if (shouldIgnoreKey(e)) return;
@@ -1933,7 +1955,7 @@
         if (!nState.edAnswered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = nState.edOptions[Number(e.key) - 1];
           if (opt !== undefined) { e.preventDefault(); pickEd(opt); }
-        } else if (nState.edAnswered && (e.key === 'Enter' || e.code === 'Space')) {
+        } else if (nState.edAnswered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
           nextEd();
         }
@@ -1941,7 +1963,7 @@
         if (!nState.trapAnswered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = nState.trapOptions[Number(e.key) - 1];
           if (opt !== undefined) { e.preventDefault(); pickTrap(opt); }
-        } else if (nState.trapAnswered && (e.key === 'Enter' || e.code === 'Space')) {
+        } else if (nState.trapAnswered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
           e.preventDefault();
           nextTrap();
         }
@@ -1958,6 +1980,7 @@
     idx: 0,
     score: 0,
     wrong: 0,
+    combo: 0,
     answered: false,
     isCorrect: false,
     userAnswer: '',
@@ -2034,6 +2057,7 @@
   function renderAudioSprint(root, deckId, forceReset = false) {
     setCleanup('audio', () => {
       stopRoadPlayer();
+      hideDrawer();
       window.onkeydown = null;
     });
 
@@ -2043,11 +2067,13 @@
 
     if (forceReset || auState.deckKey !== deckId || auState.queue.length === 0) {
       stopRoadPlayer();
+      hideDrawer();
       auState.deckKey = deckId;
       auState.queue = shuffle(cards);
       auState.idx = 0;
       auState.score = 0;
       auState.wrong = 0;
+      auState.combo = 0;
       auState.answered = false;
       auState.isCorrect = false;
       auState.userAnswer = '';
@@ -2086,8 +2112,9 @@
     syncChrome({
       progressPct: card && total ? Math.round((auState.idx / total) * 100) : 100,
       metaText: mode === 'player' ? (card ? `${auState.idx + 1} / ${total}` : 'Готово') : '',
-      metaHtml: mode === 'player' ? '' : formatScoreMeta(auState.score, auState.wrong),
-      isCombo: false,
+      metaHtml: mode === 'player' ? '' : formatScoreMeta(auState.score, auState.wrong, auState.combo),
+      isCombo: mode !== 'player' && auState.combo >= 2,
+      comboCount: mode === 'player' ? 0 : auState.combo,
       settingsHtml,
       bindSettings
     });
@@ -2287,20 +2314,6 @@
             ${!auState.answered ? '<button class="btn primary" id="auDictCheck">Проверить</button>' : ''}
           </div>
         `}
-
-        ${auState.answered ? `
-          <div class="feedback-banner ${auState.isCorrect ? 'ok' : 'bad'}">
-            <strong>${auState.isCorrect ? 'Верно!' : 'Запомни это слово:'}</strong>
-            <div style="margin-top:5px; color:var(--text);">
-              <strong style="font-family:var(--font-display); font-size:18px;">${esc(card.en)}</strong>
-              ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}
-            </div>
-            ${card.example ? `<div style="margin-top:6px; font-size:13px; color:var(--text-muted);">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
-          </div>
-          <div style="display:flex; justify-content:flex-end; align-items:center; margin-top:14px;">
-            <button class="btn primary" id="auNextQ">Следующее →</button>
-          </div>
-        ` : ''}
       </div>
       <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> повтор · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>R</kbd> повтор · <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
@@ -2322,25 +2335,8 @@
     root.querySelector('#auPlaySlow')?.addEventListener('click', () => speakWithRipple(card.en, { cardId: card.id, kind: 'word', rate: 0.7 }));
     root.querySelector('#auPlayCtx')?.addEventListener('click', () => speakWithRipple(card.example, { cardId: card.id, kind: 'example', raw: true }));
 
-    const answer = (val, isDict = false) => {
-      if (auState.answered) return;
-      auState.userAnswer = val;
-      const exp = auState.answerVal || cleanRuForQuiz(card.ru);
-      auState.isCorrect = isDict ? matchAnswer(val, card.cloze, card.en) : val === exp;
-      auState.answered = true;
-      if (auState.isCorrect) {
-        auState.score += 1;
-        playFx('ok');
-        Store.recordActivity(true);
-      } else {
-        auState.wrong += 1;
-        playFx('bad');
-        Store.rateCard(card.id, 1);
-      }
-      renderAudioSprint(root, deckId, false);
-    };
-
     const nextQ = () => {
+      hideDrawer();
       auState.idx += 1;
       auState.answered = false;
       auState.isCorrect = false;
@@ -2357,21 +2353,54 @@
       renderAudioSprint(root, deckId, false);
     };
 
+    const answer = (val, isDict = false) => {
+      if (auState.answered) return;
+      auState.userAnswer = val;
+      const exp = auState.answerVal || cleanRuForQuiz(card.ru);
+      auState.isCorrect = isDict ? matchAnswer(val, card.cloze, card.en) : val === exp;
+      auState.answered = true;
+      if (auState.isCorrect) {
+        auState.score += 1;
+        auState.combo += 1;
+        Store.updateBestCombo(auState.combo);
+        if (auState.combo > 0 && auState.combo % 5 === 0) playFx('milestone', auState.combo);
+        else playFx('ok', auState.combo);
+        Store.recordActivity(true);
+      } else {
+        auState.wrong += 1;
+        auState.combo = 0;
+        playFx('bad');
+        Store.rateCard(card.id, 1);
+      }
+      renderAudioSprint(root, deckId, false);
+      showDrawer({
+        ok: auState.isCorrect,
+        title: auState.isCorrect ? (auState.combo >= 3 ? `Верно! Серия ×${auState.combo}` : 'Верно!') : 'Запомни это слово:',
+        detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.example ? `<div style="margin-top:4px; font-size:13px; opacity:0.88;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}`,
+        audioText: card.example || card.en,
+        audioOpts: card.example ? { cardId: card.id, kind: 'example', raw: true } : { cardId: card.id, kind: 'word' },
+        onContinue: nextQ
+      });
+    };
+
     root.querySelectorAll('[data-auopt]').forEach((b) => {
       b.addEventListener('click', () => answer(b.dataset.auopt, false));
     });
 
     const dinp = root.querySelector('#auDictInput');
-    if (dinp && !auState.answered) {
+    if (dinp && !auState.answered && window.innerWidth > 760) {
       dinp.focus();
-      dinp.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') { e.preventDefault(); answer(dinp.value, true); }
-      });
     }
-    root.querySelector('#auDictCheck')?.addEventListener('click', () => answer(dinp ? dinp.value : '', true));
-    root.querySelector('#auNextQ')?.addEventListener('click', nextQ);
+    dinp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); dinp.blur(); answer(dinp.value, true); }
+    });
+    root.querySelector('#auDictCheck')?.addEventListener('click', () => {
+      if (dinp) dinp.blur();
+      answer(dinp ? dinp.value : '', true);
+    });
     root.querySelector('#auKnownBtn')?.addEventListener('click', () => {
-      playFx('ok');
+      hideDrawer();
+      playFx('ok', auState.combo);
       const idxBefore = auState.idx;
       App.markKnownWithUndo(
         card,
@@ -2422,7 +2451,7 @@
           e.preventDefault();
           answer(auState.options[idx], false);
         }
-      } else if (auState.answered && (e.key === 'Enter' || e.code === 'Space')) {
+      } else if (auState.answered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
         nextQ();
       }
@@ -2433,6 +2462,7 @@
     root.querySelectorAll('#auModeSeg .seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         stopRoadPlayer();
+        hideDrawer();
         Store.setPref('audioMode', btn.dataset.am);
         renderAudioSprint(root, deckId, false);
       });
@@ -2808,7 +2838,17 @@
     renderAudioSprint,
     renderSpeakMode,
     buildQuizOptions,
+    buildClozeOptions,
     cleanRuForQuiz,
+    matchAnswer,
+    normalizeEn,
+    sharesRuMeaning,
+    maskHint,
+    shuffle,
+    formatScoreMeta,
+    SPEAKER_SVG,
+    CHECK_SVG,
+    setCleanup,
     cleanup: () => {
       if (activeCleanup) {
         try { activeCleanup(); } catch (_) {}

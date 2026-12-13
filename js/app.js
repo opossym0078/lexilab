@@ -7,8 +7,10 @@
   let pendingImport = null;
   let pendingApkDeepLink = '';
   let qrScannerCleanup = null;
+  let pendingLessonOpts = null;
+  let drawerContinueFn = null;
 
-  const TRAINING_VIEWS = new Set(['sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
+  const TRAINING_VIEWS = new Set(['lesson', 'wordbank', 'match', 'sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
 
   const homeWarmup = {
     card: null,
@@ -201,6 +203,10 @@
         <input type="checkbox" id="topFxToggle" ${prefs.soundFx !== false ? 'checked' : ''} />
       </label>
       <label class="pop-switch">
+        <span>Вибрация на телефоне</span>
+        <input type="checkbox" id="topHapticsToggle" ${prefs.haptics !== false ? 'checked' : ''} />
+      </label>
+      <label class="pop-switch">
         <span>Автопереход в спринте</span>
         <input type="checkbox" id="topAutoNextToggle" ${prefs.sprintAutoNext !== false ? 'checked' : ''} />
       </label>
@@ -240,14 +246,117 @@
       Store.setPref('soundFx', e.target.checked);
       toast(e.target.checked ? 'Звуки интерфейса включены' : 'Звуки интерфейса выключены');
     });
+    pop.querySelector('#topHapticsToggle')?.addEventListener('change', (e) => {
+      Store.setPref('haptics', e.target.checked);
+      if (e.target.checked && window.Fx && typeof Fx.haptic === 'function') Fx.haptic('tap');
+      toast(e.target.checked ? 'Вибрация включена' : 'Вибрация выключена');
+    });
     pop.querySelector('#topAutoNextToggle')?.addEventListener('change', (e) => {
       Store.setPref('sprintAutoNext', e.target.checked);
     });
   }
 
-  function updateStudyChrome({ progressPct = 0, metaText = '', metaHtml = '', isCombo = false, settingsHtml = '', bindSettings = null } = {}) {
+  function hideCheckDrawer() {
+    const drawer = document.getElementById('checkDrawer');
+    drawerContinueFn = null;
+    document.body.classList.remove('has-drawer');
+    if (drawer) {
+      drawer.classList.remove('open', 'ok', 'bad');
+      drawer.classList.add('hidden');
+    }
+  }
+
+  function isDrawerOpen() {
+    const drawer = document.getElementById('checkDrawer');
+    return Boolean(drawer && !drawer.classList.contains('hidden'));
+  }
+
+  function showCheckDrawer(cfg = {}) {
+    const drawer = document.getElementById('checkDrawer');
+    const inner = document.getElementById('checkDrawerInner');
+    if (!drawer || !inner) return;
+
+    const ok = Boolean(cfg.ok);
+    drawerContinueFn = typeof cfg.onContinue === 'function' ? cfg.onContinue : hideCheckDrawer;
+
+    drawer.classList.remove('hidden', 'ok', 'bad', 'open');
+    drawer.classList.add(ok ? 'ok' : 'bad');
+    document.body.classList.add('has-drawer');
+
+    const iconSvg = ok
+      ? '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>'
+      : '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+
+    inner.innerHTML = `
+      <div class="drawer-body">
+        <div class="drawer-status-ico">${iconSvg}</div>
+        <div class="drawer-copy">
+          <div class="drawer-title">${esc(cfg.title || (ok ? 'Верно!' : 'Ошибка'))}</div>
+          ${cfg.detailHtml ? `<div class="drawer-detail">${cfg.detailHtml}</div>` : ''}
+        </div>
+        ${cfg.audioText ? `
+          <button type="button" class="icon-btn sm drawer-speak" id="drawerSpeakBtn" title="Озвучить">
+            <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          </button>
+        ` : ''}
+      </div>
+      <button type="button" class="drawer-continue-btn" id="drawerContinueBtn">${esc(cfg.btnText || 'Продолжить')}</button>
+    `;
+
+    inner.querySelector('#drawerSpeakBtn')?.addEventListener('click', () => {
+      Speech.speak(cfg.audioText, cfg.audioOpts || { kind: 'word' });
+    });
+    inner.querySelector('#drawerContinueBtn')?.addEventListener('click', () => {
+      const fn = drawerContinueFn;
+      if (typeof fn === 'function') fn();
+    });
+
+    requestAnimationFrame(() => {
+      if (!drawer.classList.contains('hidden')) drawer.classList.add('open');
+    });
+  }
+
+  function updateStudyChrome({ progressPct = 0, metaText = '', metaHtml = '', isCombo = false, comboCount = 0, hearts = null, settingsHtml = '', bindSettings = null, modeTitle = '' } = {}) {
+    const pct = Math.max(0, Math.min(100, progressPct));
+    const isHot = comboCount >= 5 && comboCount < 10;
+    const isBlazing = comboCount >= 10;
+
     const fill = document.getElementById('studyProgressFill');
-    if (fill) fill.style.width = `${Math.max(0, Math.min(100, progressPct))}%`;
+    const track = fill && fill.parentElement;
+    if (fill) {
+      fill.style.width = `${pct}%`;
+      fill.classList.toggle('streak-hot', isHot);
+      fill.classList.toggle('streak-blazing', isBlazing);
+    }
+    if (track) {
+      track.classList.toggle('streak-hot', isHot);
+      track.classList.toggle('streak-blazing', isBlazing);
+    }
+
+    const lFill = document.getElementById('lessonProgressFill');
+    const lTrack = document.getElementById('lessonProgressTrack');
+    if (lFill) {
+      lFill.style.width = `${pct}%`;
+      lFill.classList.toggle('streak-hot', isHot);
+      lFill.classList.toggle('streak-blazing', isBlazing);
+    }
+    if (lTrack) {
+      lTrack.classList.toggle('streak-hot', isHot);
+      lTrack.classList.toggle('streak-blazing', isBlazing);
+    }
+
+    const modeTitleEl = document.getElementById('studyModeTitle');
+    if (modeTitleEl) {
+      if (currentView === 'lesson') {
+        modeTitleEl.textContent = modeTitle || 'Урок';
+        modeTitleEl.classList.remove('hidden');
+      } else if (currentView === 'nuances') {
+        modeTitleEl.textContent = 'Оттенки C2';
+        modeTitleEl.classList.remove('hidden');
+      } else {
+        modeTitleEl.classList.add('hidden');
+      }
+    }
 
     const meta = document.getElementById('studyMetaPill');
     if (meta) {
@@ -258,6 +367,7 @@
       }
       meta.classList.toggle('hidden', !metaHtml && !metaText);
       meta.classList.toggle('combo', Boolean(isCombo));
+      meta.classList.toggle('hearts-pill', hearts !== null && hearts !== undefined);
     }
 
     const btn = document.getElementById('studySettingsBtn');
@@ -280,8 +390,13 @@
   function syncStudyHeaderControls() {
     const selEl = document.getElementById('studyDeckSelect');
     const modeTitleEl = document.getElementById('studyModeTitle');
+    const lessonBar = document.getElementById('lessonBarCenter');
+    const isLesson = currentView === 'lesson';
+
+    if (lessonBar) lessonBar.classList.toggle('hidden', !isLesson);
+
     if (selEl) {
-      if (currentView === 'nuances') {
+      if (isLesson || currentView === 'nuances') {
         selEl.classList.add('hidden');
         if (modeTitleEl) modeTitleEl.classList.remove('hidden');
       } else {
@@ -302,7 +417,11 @@
     }
 
     document.querySelectorAll('#studyModeTabs .study-tab, #studyBottomTabs .study-btab').forEach((t) => {
-      t.classList.toggle('active', t.dataset.mode === currentView);
+      const active = t.dataset.mode === currentView;
+      t.classList.toggle('active', active);
+      if (active && t.classList.contains('study-btab') && typeof t.scrollIntoView === 'function') {
+        try { t.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (_) {}
+      }
     });
   }
 
@@ -317,13 +436,22 @@
   }
 
   function navigate(view, opts = {}) {
+    hideCheckDrawer();
     Modes.cleanup();
     closeSettingsPopover();
     if (opts.deck) Store.setPref('selectedDeck', opts.deck);
+    if (view === 'lesson') {
+      pendingLessonOpts = {
+        mode: opts.mode || 'standard',
+        nodeId: opts.nodeId || null,
+        deckId: opts.deck || null
+      };
+    }
     currentView = view;
 
     const isStudy = TRAINING_VIEWS.has(view);
     document.body.classList.toggle('study-mode', isStudy);
+    document.body.classList.toggle('lesson-focus', view === 'lesson');
     document.getElementById('studyHeader')?.classList.toggle('hidden', !isStudy);
 
     setActiveNav(view);
@@ -339,6 +467,11 @@
 
     if (currentView === 'home') renderHome(root);
     else if (currentView === 'modes-hub') renderModesHub(root);
+    else if (currentView === 'lesson') {
+      if (forceReset || !LessonEngine.getState().active) LessonEngine.startLesson(root, pendingLessonOpts || {});
+      else LessonEngine.renderLesson(root);
+    } else if (currentView === 'wordbank') LessonEngine.renderWordBankMode(root, deckId, forceReset);
+    else if (currentView === 'match') LessonEngine.renderMatchMadness(root, deckId, forceReset);
     else if (currentView === 'sprint') Modes.renderSprint(root, deckId, forceReset);
     else if (currentView === 'flashcards') Modes.renderFlashcards(root, deckId, forceReset);
     else if (currentView === 'cloze') Modes.renderCloze(root, deckId, forceReset);
@@ -532,16 +665,10 @@
   // =========================================================================
   // VIEW: HOME
   // =========================================================================
-  function renderHome(root) {
-    const overall = Store.getDeckStats('all');
-    const decks = Store.getAllDecks();
-    const streak = Store.getStreak();
-    const fixCount = Store.getCardsByDeck('fixes').length;
-    const goal = Store.getDailyGoalProgress();
-    const circ = 2 * Math.PI * 30;
-    const dashOffset = (circ * (1 - goal.pct / 100)).toFixed(1);
-
-    const modes = [
+  function getTrainerItems() {
+    return [
+      { id: 'wordbank', title: 'Конструктор фраз', desc: 'Собери фразу на слух или по смыслу из плиток', bg: 'rgba(22, 163, 74, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="7" height="5" rx="1.5"/><rect x="12" y="5" width="9" height="5" rx="1.5"/><rect x="3" y="13" width="11" height="5" rx="1.5"/><rect x="16" y="13" width="5" height="5" rx="1.5"/></svg>' },
+      { id: 'match', title: 'Безумие пар', desc: 'Блиц 60 сек: 5 пар на экране, подсыпание и комбо ×4', bg: 'rgba(245, 158, 11, 0.14)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="6" rx="1.5"/><rect x="3" y="13" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="13" width="7.5" height="6" rx="1.5"/></svg>' },
       { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта, комбо-серия и автопереход в стиле Freerice', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
       { id: 'flashcards', title: 'Карточки SRS', desc: '3D-переворот, SM-2 интервалы, ввод и озвучка', bg: 'rgba(16, 185, 129, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>' },
       { id: 'cloze', title: 'Пропуски в контексте', desc: 'Use of English: подстановка слов в живые фразы', bg: 'rgba(217, 119, 6, 0.13)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/></svg>' },
@@ -549,6 +676,24 @@
       { id: 'audio', title: 'На слух', desc: 'Аудио-спринт, диктант и автоплеер в дорогу', bg: 'rgba(14, 116, 144, 0.13)', color: '#0E7490', svg: '<svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>' },
       { id: 'speak', title: 'Вывод в речь', desc: 'Мини-истории из 3–5 слов письменно и на таймер', bg: 'rgba(225, 29, 72, 0.12)', color: '#E11D48', svg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>' }
     ];
+  }
+
+  function renderHome(root) {
+    const overall = Store.getDeckStats('all');
+    const streak = Store.getStreak();
+    const todayXp = Store.getTodayXp();
+    const fixCount = Store.getCardsByDeck('fixes').length;
+    const mistakeCards = Store.getMistakeCards('all');
+    const pathData = LessonEngine.buildLearningPath();
+    const rec = pathData.recommendedNode;
+    const goal = Store.getDailyGoalProgress();
+    const circ = 2 * Math.PI * 30;
+    const dashOffset = (circ * (1 - goal.pct / 100)).toFixed(1);
+    const modes = getTrainerItems();
+
+    const recLabel = rec
+      ? (rec.isCracked ? `🔧 Ремонт · ${rec.sectionName}` : `3–5 мин · ${rec.sectionName}`)
+      : '3–5 мин · 5–6 слов';
 
     root.innerHTML = `
       <section class="home-hero">
@@ -575,25 +720,47 @@
             <div class="hero-inline-stats">
               <span>Всего: <strong>${overall.total}</strong></span>
               <span>Выучено: <strong>${overall.mastered}</strong></span>
-              <span>Знакомых: <strong id="homeKnownCount">${overall.known}</strong></span>
+              <span>XP сегодня: <strong>${todayXp}</strong></span>
               <span>Серия: <strong>${streak} дн.</strong></span>
+              <span class="hidden">Знакомых: <strong id="homeKnownCount">${overall.known}</strong></span>
             </div>
           </div>
         </div>
 
         <div class="hero-cta-col">
-          <button class="btn primary lg" id="heroStartSRS">
-            Карточки SRS${overall.due > 0 ? ` (${overall.due})` : ''}
+          <button class="btn primary lg hero-lesson-btn" id="heroStartLesson">
+            <span>▶ ${rec && rec.isCracked ? 'Починить узел' : 'Начать урок'}</span>
+            <small>${esc(recLabel)}</small>
           </button>
-          <button class="btn tinted" id="heroStartSprint">⚡ Быстрый спринт</button>
+          <div class="hero-sub-ctas">
+            <button class="btn sm tinted" id="heroStartMatch">⚡ Безумие пар</button>
+            <button class="btn sm subtle" id="heroStartSRS">Карточки SRS</button>
+          </div>
           ${fixCount > 0 ? `<button class="btn sm subtle" id="heroFixes">Поправки из заметок (${fixCount})</button>` : ''}
         </div>
       </section>
 
-      <section class="warmup-card" id="warmupCard"></section>
+      ${mistakeCards.length > 0 ? `
+        <section class="mistakes-banner">
+          <div class="mistakes-banner-copy">
+            <div class="mistakes-eyebrow">🩹 Работа над ошибками</div>
+            <strong>Есть слова, где были промахи (${mistakeCards.length})</strong>
+            <div class="mistakes-preview-chips">
+              ${mistakeCards.slice(0, 4).map((c) => `<span class="badge danger">${esc(c.en)}</span>`).join('')}
+              ${mistakeCards.length > 4 ? `<span class="badge">+${mistakeCards.length - 4}</span>` : ''}
+            </div>
+          </div>
+          <button class="btn danger sm mistakes-cta" id="heroFixMistakes">Исправить ${mistakeCards.length} ${mistakeCards.length === 1 ? 'ошибку' : (mistakeCards.length < 5 ? 'ошибки' : 'ошибок')}</button>
+        </section>
+      ` : ''}
 
       <div class="section-head">
-        <p class="section-label">Режимы тренировки</p>
+        <p class="section-label">Путь обучения · ${pathData.units.length} юнитов · ${pathData.allNodes.length} уроков (${pathData.completedCount} пройдено${pathData.goldCount ? `, 🏆 ${pathData.goldCount}` : ''})</p>
+      </div>
+      <section id="learningPathRoot"></section>
+
+      <div class="section-head">
+        <p class="section-label">Быстрые тренажёры</p>
       </div>
       <section class="mode-pills-grid">
         ${modes.map((m) => `
@@ -608,41 +775,12 @@
       </section>
 
       <div class="section-head">
-        <p class="section-label">Учебные колоды (${decks.length})</p>
+        <p class="section-label">Быстрая разминка</p>
       </div>
-      <section class="decks-grid">
-        ${decks.map((d) => {
-          const st = Store.getDeckStats(d.id);
-          const acc = d.accent || '#4255FF';
-          return `
-            <div class="deck-card">
-              <div class="deck-card-top">
-                <div class="deck-icon-box" style="background:${hexToRgba(acc, 0.12)}; color:${esc(acc)};">
-                  ${getDeckIconSvg(d.icon)}
-                </div>
-                <div class="deck-title-wrap">
-                  <h3>${esc(d.title)}</h3>
-                  <small>${esc(d.source || 'Пользовательская колода')}</small>
-                </div>
-                <span class="badge ${st.due > 0 ? 'amber' : ''}">${st.due > 0 ? `${st.due} к повт.` : `${st.total}`}</span>
-              </div>
-              <p class="deck-desc">${esc(d.desc || '')}</p>
-              <div class="progress-bar"><div class="progress-fill" style="width:${st.pct}%; background:${esc(acc)}"></div></div>
-              <div class="deck-meta">
-                <span>Освоено ${st.pct}% (${st.completed}/${st.total})</span>
-                <span>Новых: ${st.fresh}</span>
-              </div>
-              <div class="deck-actions">
-                <button class="btn sm primary" data-deckstart="${esc(d.id)}" data-mode="flashcards">Учить</button>
-                <button class="btn sm tinted" data-deckstart="${esc(d.id)}" data-mode="sprint">Спринт</button>
-                <button class="btn sm subtle" data-deckstart="${esc(d.id)}" data-mode="cloze">Пропуски</button>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </section>
+      <section class="warmup-card" id="warmupCard"></section>
     `;
 
+    LessonEngine.renderLearningPath(root.querySelector('#learningPathRoot'), pathData);
     renderWarmupInner(root.querySelector('#warmupCard'));
 
     root.querySelector('#homeGoalBtn')?.addEventListener('click', () => {
@@ -654,8 +792,15 @@
       toast(`Цель дня: ${next} повторений`);
     });
 
+    root.querySelector('#heroStartLesson')?.addEventListener('click', () => {
+      navigate('lesson', {
+        mode: rec && rec.isCracked ? 'repair' : 'standard',
+        nodeId: rec ? rec.nodeId : null
+      });
+    });
+    root.querySelector('#heroStartMatch')?.addEventListener('click', () => navigate('match', { deck: 'all' }));
     root.querySelector('#heroStartSRS')?.addEventListener('click', () => navigate('flashcards', { deck: 'all' }));
-    root.querySelector('#heroStartSprint')?.addEventListener('click', () => navigate('sprint', { deck: 'all' }));
+    root.querySelector('#heroFixMistakes')?.addEventListener('click', () => navigate('lesson', { mode: 'mistakes' }));
     root.querySelector('#heroFixes')?.addEventListener('click', () => {
       dictFilter.deck = 'all';
       dictFilter.status = 'fixes';
@@ -665,31 +810,42 @@
     root.querySelectorAll('[data-go]').forEach((b) => {
       b.addEventListener('click', () => navigate(b.dataset.go));
     });
-    root.querySelectorAll('[data-deckstart]').forEach((b) => {
-      b.addEventListener('click', () => navigate(b.dataset.mode, { deck: b.dataset.deckstart }));
-    });
   }
 
   // =========================================================================
   // VIEW: MODES HUB
   // =========================================================================
   function renderModesHub(root) {
-    const items = [
-      { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта ответа в духе Freerice: комбо-серии, автопереход и озвучка', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
-      { id: 'flashcards', title: 'Карточки SRS (SM-2)', desc: '3D-карточки как в Quizlet, интервалы повторения, свайпы и ввод с клавиатуры', bg: 'rgba(16, 185, 129, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>' },
-      { id: 'cloze', title: 'Пропуски в контексте', desc: 'Use of English: подставляй слова, фразовые глаголы и предлоги в предложения', bg: 'rgba(217, 119, 6, 0.13)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/></svg>' },
-      { id: 'nuances', title: 'Оттенки C2 и идиомы', desc: 'Пары синонимов, идиомы про книги, -ed/-ing, шкалы эмоций и ловушки из лабы', bg: 'rgba(124, 58, 237, 0.13)', color: '#7C3AED', svg: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>' },
-      { id: 'audio', title: 'На слух и автоплеер', desc: 'Аудио-спринт, диктант правописания и пассивный плеер в дорогу', bg: 'rgba(14, 116, 144, 0.13)', color: '#0E7490', svg: '<svg viewBox="0 0 24 24"><path d="M4 13v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="13" width="4" height="6" rx="1.5"/><rect x="17" y="13" width="4" height="6" rx="1.5"/></svg>' },
-      { id: 'speak', title: 'Вывод в речь', desc: 'Мини-истории из 3–5 слов с автоподсветкой или таймером на 60 секунд', bg: 'rgba(225, 29, 72, 0.12)', color: '#E11D48', svg: '<svg viewBox="0 0 24 24"><path d="M4 5h16v11H8l-4 3V5z"/><path d="M8 9h8M8 12.5h5"/></svg>' }
-    ];
+    const items = getTrainerItems();
+    const mistakesCount = Store.getMistakeCards('all').length;
+    const pathData = LessonEngine.buildLearningPath();
+    const rec = pathData.recommendedNode;
 
     root.innerHTML = `
       <div class="page-head">
         <div>
           <h1>Выбор режима</h1>
-          <p>6 тренажёров под любую задачу — от 1-минутного спринта до C2-оттенков</p>
+          <p>Смешанный урок по пути, работа над ошибками и 8 отдельных тренажёров</p>
         </div>
       </div>
+
+      <div class="hub-featured-grid">
+        <button class="hub-feature-card primary" id="hubLessonBtn">
+          <div class="hub-feature-ico">🎯</div>
+          <div>
+            <strong>Смешанный урок (3–5 мин)</strong>
+            <span>${rec ? esc(rec.sectionName) : '5–6 слов'}: узнавание → пары → конструктор фраз → ввод → исправление ошибок</span>
+          </div>
+        </button>
+        <button class="hub-feature-card ${mistakesCount > 0 ? 'danger' : ''}" id="hubMistakesBtn" ${mistakesCount === 0 ? 'disabled' : ''}>
+          <div class="hub-feature-ico">🩹</div>
+          <div>
+            <strong>Работа над ошибками ${mistakesCount > 0 ? `(${mistakesCount})` : ''}</strong>
+            <span>${mistakesCount > 0 ? 'Короткий урок по словам, где были промахи' : 'Пока нет ошибок — всё чисто!'}</span>
+          </div>
+        </button>
+      </div>
+
       <div class="mode-pills-grid modes-hub-grid">
         ${items.map((m) => `
           <button class="mode-tile" data-go="${m.id}">
@@ -702,9 +858,25 @@
         `).join('')}
       </div>
     `;
+    root.querySelector('#hubLessonBtn')?.addEventListener('click', () => {
+      navigate('lesson', {
+        mode: rec && rec.isCracked ? 'repair' : 'standard',
+        nodeId: rec ? rec.nodeId : null
+      });
+    });
+    root.querySelector('#hubMistakesBtn')?.addEventListener('click', () => {
+      if (mistakesCount > 0) navigate('lesson', { mode: 'mistakes' });
+    });
     root.querySelectorAll('[data-go]').forEach((b) => {
       b.addEventListener('click', () => navigate(b.dataset.go));
     });
+  }
+
+  function openSectionInDictionary(deckId, sectionName) {
+    dictFilter.deck = deckId || 'all';
+    dictFilter.status = 'all';
+    dictFilter.q = sectionName || '';
+    navigate('dictionary');
   }
 
   // =========================================================================
@@ -1559,10 +1731,20 @@
         closeModal();
         return;
       }
-      if (currentView !== 'home') return;
       const mb = document.getElementById('modalBackdrop');
       if (mb && !mb.classList.contains('hidden')) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (isDrawerOpen() && e.key === 'Enter') {
+        if (e.target && e.target.id === 'drawerSpeakBtn') return;
+        e.preventDefault();
+        e.stopPropagation();
+        const fn = drawerContinueFn;
+        if (typeof fn === 'function') fn();
+        return;
+      }
+
+      if (currentView !== 'home') return;
       if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
 
       const wuContainer = document.querySelector('#warmupCard');
@@ -1632,6 +1814,20 @@
     window.addEventListener('online', syncIfNeeded);
   }
 
-  window.App = { navigate, toast, updateStudyChrome, markKnownWithUndo, refreshCurrentView, handlePairingCode, handleBack };
+  window.App = {
+    navigate,
+    toast,
+    updateStudyChrome,
+    markKnownWithUndo,
+    refreshCurrentView,
+    handlePairingCode,
+    handleBack,
+    getDeckIconSvg,
+    hexToRgba,
+    openSectionInDictionary,
+    showCheckDrawer,
+    hideCheckDrawer,
+    isDrawerOpen
+  };
   document.addEventListener('DOMContentLoaded', init);
 })();

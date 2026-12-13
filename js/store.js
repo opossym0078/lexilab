@@ -5,7 +5,8 @@
 
   const defaultState = () => ({
     updatedAt: 0,
-    srs: {},          // cardId -> { reps, interval, ease, due, lapses, lastRated }
+    srs: {},          // cardId -> { reps, interval, ease, due, lapses, lastRated, needFix }
+    pathProgress: {}, // nodeId -> { lessons, lastDone, gold, goldAt, repairedAt }
     customCards: [],  // user-added or .docx-imported cards
     customDecks: [],  // user-created decks via .docx import
     overrides: {},    // cardId -> partial edited fields
@@ -14,9 +15,12 @@
     knownIds: [],     // user-marked already-known word ids (excluded from training queues)
     knownMeta: {},    // cardId -> { known: boolean, ts: number }
     stories: [],      // Mode 5 saved mini-stories
-    stats: {          // date YYYY-MM-DD -> { reviewed, correct }
+    stats: {          // date YYYY-MM-DD -> { reviewed, correct, xp, lessons }
       days: {},
-      bestCombo: 0
+      bestCombo: 0,
+      totalXp: 0,
+      bestMatchScore: 0,
+      lessonsCompleted: 0
     },
     prefs: {
       theme: 'light',
@@ -30,6 +34,9 @@
       audioAutoNext: false,
       dailyGoal: 20,
       soundFx: true,
+      haptics: true,
+      wbMode: 'mixed',
+      matchSpeak: false,
       sprintAutoNext: true,
       sprintDir: 'en-ru'
     },
@@ -62,11 +69,26 @@
     const rawGist = keepGist || { ...def.gist, ...(src.gist || {}) };
     if (typeof rawGist.autoSync !== 'boolean') rawGist.autoSync = true;
 
+    const pathProgress = {};
+    if (src.pathProgress && typeof src.pathProgress === 'object') {
+      for (const [k, v] of Object.entries(src.pathProgress)) {
+        if (!v || typeof v !== 'object') continue;
+        pathProgress[k] = {
+          lessons: Number(v.lessons) || 0,
+          lastDone: Number(v.lastDone) || 0,
+          gold: Boolean(v.gold),
+          goldAt: Number(v.goldAt) || 0,
+          repairedAt: Number(v.repairedAt) || 0
+        };
+      }
+    }
+
     return {
       ...def,
       ...src,
       updatedAt,
       srs: { ...(src.srs || {}) },
+      pathProgress,
       customCards: Array.isArray(src.customCards) ? [...src.customCards] : [],
       customDecks: Array.isArray(src.customDecks) ? [...src.customDecks] : [],
       overrides: { ...(src.overrides || {}) },
@@ -79,7 +101,10 @@
         ...def.stats,
         ...(src.stats || {}),
         days: { ...((src.stats && src.stats.days) || {}) },
-        bestCombo: Number((src.stats && src.stats.bestCombo) || 0)
+        bestCombo: Number((src.stats && src.stats.bestCombo) || 0),
+        totalXp: Number((src.stats && src.stats.totalXp) || 0),
+        bestMatchScore: Number((src.stats && src.stats.bestMatchScore) || 0),
+        lessonsCompleted: Number((src.stats && src.stats.lessonsCompleted) || 0)
       },
       prefs: loadedPrefs,
       gist: rawGist
@@ -134,10 +159,69 @@
 
   function recordActivity(isCorrect = true, markDirty = true) {
     const k = todayKey();
-    if (!state.stats.days[k]) state.stats.days[k] = { reviewed: 0, correct: 0 };
+    if (!state.stats.days[k]) state.stats.days[k] = { reviewed: 0, correct: 0, xp: 0, lessons: 0 };
     state.stats.days[k].reviewed += 1;
     if (isCorrect) state.stats.days[k].correct += 1;
     save(markDirty);
+  }
+
+  function addXp(amount, { lessonDone = false } = {}) {
+    const add = Math.max(0, Math.round(Number(amount) || 0));
+    const k = todayKey();
+    if (!state.stats.days[k]) state.stats.days[k] = { reviewed: 0, correct: 0, xp: 0, lessons: 0 };
+    state.stats.days[k].xp = (Number(state.stats.days[k].xp) || 0) + add;
+    state.stats.totalXp = (Number(state.stats.totalXp) || 0) + add;
+    if (lessonDone) {
+      state.stats.days[k].lessons = (Number(state.stats.days[k].lessons) || 0) + 1;
+      state.stats.lessonsCompleted = (Number(state.stats.lessonsCompleted) || 0) + 1;
+    }
+    save(true);
+    return state.stats.totalXp;
+  }
+
+  function getTodayXp() {
+    const k = todayKey();
+    return (state.stats.days[k] && Number(state.stats.days[k].xp)) || 0;
+  }
+
+  function updateBestMatchScore(score) {
+    const val = Math.max(0, Math.round(Number(score) || 0));
+    if (val > (state.stats.bestMatchScore || 0)) {
+      state.stats.bestMatchScore = val;
+      save(true);
+      return true;
+    }
+    return false;
+  }
+
+  function getNodeProgress(nodeId) {
+    const cur = state.pathProgress && state.pathProgress[nodeId];
+    return cur
+      ? {
+          lessons: Number(cur.lessons) || 0,
+          lastDone: Number(cur.lastDone) || 0,
+          gold: Boolean(cur.gold),
+          goldAt: Number(cur.goldAt) || 0,
+          repairedAt: Number(cur.repairedAt) || 0
+        }
+      : { lessons: 0, lastDone: 0, gold: false, goldAt: 0, repairedAt: 0 };
+  }
+
+  function markNodeLessonDone(nodeId, { gold = false, repaired = false } = {}) {
+    if (!nodeId) return null;
+    if (!state.pathProgress || typeof state.pathProgress !== 'object') state.pathProgress = {};
+    const prev = getNodeProgress(nodeId);
+    const now = Date.now();
+    const next = {
+      lessons: prev.lessons + 1,
+      lastDone: now,
+      gold: prev.gold || Boolean(gold),
+      goldAt: gold ? now : prev.goldAt,
+      repairedAt: repaired ? now : prev.repairedAt
+    };
+    state.pathProgress[nodeId] = next;
+    save(true);
+    return { ...next };
   }
 
   function getTodayCount() {
@@ -241,12 +325,91 @@
     return `${months} мес.`;
   }
 
-  function rateCard(cardId, rating) {
-    const next = computeNextSRS(state.srs[cardId], rating);
+  function rateCard(cardId, rating, opts = {}) {
+    const prev = state.srs[cardId];
+    const next = computeNextSRS(prev, rating);
     const { label, ...stored } = next;
+
+    if (rating === 1) {
+      stored.needFix = true;
+    } else if (opts.markMistake) {
+      stored.needFix = true;
+      stored.lapses = (stored.lapses || 0) + 1;
+    } else if (opts.resolveMistake) {
+      stored.needFix = false;
+    } else if (rating >= 3 && stored.interval >= 4) {
+      stored.needFix = false;
+    } else if (prev && typeof prev.needFix === 'boolean') {
+      stored.needFix = prev.needFix;
+    }
+
     state.srs[cardId] = stored;
-    recordActivity(rating >= 3);
+    if (opts.skipActivity) save(true);
+    else recordActivity(rating >= 3);
     return stored;
+  }
+
+  function recordLessonOutcome(cardId, { errors = 0, mode = 'standard' } = {}) {
+    const prev = state.srs[cardId];
+    const prevInterval = prev ? (prev.interval || 0) : 0;
+    let rating = 3;
+    let stored;
+    if (mode === 'mistakes') {
+      if (errors === 0) {
+        rating = 3;
+        stored = rateCard(cardId, 3, { resolveMistake: true });
+      } else {
+        rating = 1;
+        stored = rateCard(cardId, 1);
+      }
+    } else if (mode === 'legendary') {
+      if (errors === 0) {
+        rating = 4;
+        stored = rateCard(cardId, 4, { resolveMistake: true });
+      } else if (errors === 1) {
+        rating = 2;
+        stored = rateCard(cardId, 2, { markMistake: true });
+      } else {
+        rating = 1;
+        stored = rateCard(cardId, 1);
+      }
+    } else {
+      if (errors === 0) {
+        rating = 3;
+        stored = rateCard(cardId, 3, { resolveMistake: true });
+      } else if (errors === 1) {
+        rating = 2;
+        stored = rateCard(cardId, 2, { markMistake: true });
+      } else {
+        rating = 1;
+        stored = rateCard(cardId, 1);
+      }
+    }
+    return {
+      cardId,
+      prevInterval,
+      nextInterval: stored.interval,
+      label: formatInterval(stored.interval),
+      rating
+    };
+  }
+
+  function getMistakeCards(deckId = 'all') {
+    const cards = getStudyCards(deckId);
+    const srs = state.srs || {};
+    return cards
+      .filter((c) => {
+        const s = srs[c.id];
+        if (!s) return false;
+        if (s.needFix === true) return true;
+        if (s.needFix === undefined && s.lapses > 0 && (s.interval <= 3 || s.ease < 2.2)) return true;
+        return false;
+      })
+      .sort((a, b) => {
+        const sa = srs[a.id] || {};
+        const sb = srs[b.id] || {};
+        return (sb.lastRated || 0) - (sa.lastRated || 0) || (sb.lapses || 0) - (sa.lapses || 0);
+      });
   }
 
   function previewIntervals(cardId) {
@@ -541,7 +704,27 @@
       const b = remote.stats.days[dk] || {};
       days[dk] = {
         reviewed: Math.max(Number(a.reviewed) || 0, Number(b.reviewed) || 0),
-        correct: Math.max(Number(a.correct) || 0, Number(b.correct) || 0)
+        correct: Math.max(Number(a.correct) || 0, Number(b.correct) || 0),
+        xp: Math.max(Number(a.xp) || 0, Number(b.xp) || 0),
+        lessons: Math.max(Number(a.lessons) || 0, Number(b.lessons) || 0)
+      };
+    }
+
+    // 8. Learning path progress
+    const pathProgress = {};
+    const nodeKeys = new Set([
+      ...Object.keys(local.pathProgress || {}),
+      ...Object.keys(remote.pathProgress || {})
+    ]);
+    for (const nk of nodeKeys) {
+      const a = (local.pathProgress && local.pathProgress[nk]) || {};
+      const b = (remote.pathProgress && remote.pathProgress[nk]) || {};
+      pathProgress[nk] = {
+        lessons: Math.max(Number(a.lessons) || 0, Number(b.lessons) || 0),
+        lastDone: Math.max(Number(a.lastDone) || 0, Number(b.lastDone) || 0),
+        gold: Boolean(a.gold || b.gold),
+        goldAt: Math.max(Number(a.goldAt) || 0, Number(b.goldAt) || 0),
+        repairedAt: Math.max(Number(a.repairedAt) || 0, Number(b.repairedAt) || 0)
       };
     }
 
@@ -553,6 +736,7 @@
     return normalizeState({
       updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
       srs,
+      pathProgress,
       customCards,
       customDecks,
       overrides,
@@ -563,7 +747,10 @@
       stories,
       stats: {
         days,
-        bestCombo: Math.max(Number(local.stats.bestCombo) || 0, Number(remote.stats.bestCombo) || 0)
+        bestCombo: Math.max(Number(local.stats.bestCombo) || 0, Number(remote.stats.bestCombo) || 0),
+        totalXp: Math.max(Number(local.stats.totalXp) || 0, Number(remote.stats.totalXp) || 0),
+        bestMatchScore: Math.max(Number(local.stats.bestMatchScore) || 0, Number(remote.stats.bestMatchScore) || 0),
+        lessonsCompleted: Math.max(Number(local.stats.lessonsCompleted) || 0, Number(remote.stats.lessonsCompleted) || 0)
       },
       prefs
     }, local.gist);
@@ -572,6 +759,7 @@
   function contentSignature(st) {
     return JSON.stringify({
       srs: st.srs,
+      pathProgress: st.pathProgress,
       customCards: st.customCards,
       customDecks: st.customDecks,
       overrides: st.overrides,
@@ -805,8 +993,16 @@
     setCardKnown,
     toggleCardKnown,
     rateCard,
+    recordLessonOutcome,
+    getMistakeCards,
     previewIntervals,
+    formatInterval,
     recordActivity,
+    addXp,
+    getTodayXp,
+    updateBestMatchScore,
+    getNodeProgress,
+    markNodeLessonDone,
     getTodayCount,
     getStreak,
     updateBestCombo,
@@ -826,6 +1022,7 @@
     scheduleAutoSync,
     exportJSON,
     importJSON,
-    syncGist
+    syncGist,
+    _mergeStates: mergeStates
   };
 })();

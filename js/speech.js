@@ -412,6 +412,31 @@
     return window.Store ? Store.getState().prefs.soundFx !== false : true;
   }
 
+  function isHapticsEnabled() {
+    return window.Store ? Store.getState().prefs.haptics !== false : true;
+  }
+
+  const VIBRATE_PATTERNS = {
+    tap: 8,
+    ok: 15,
+    combo: [18, 35, 25],
+    bad: [32, 38, 32],
+    complete: [20, 40, 20, 40, 45]
+  };
+
+  function vibrate(kind = 'tap') {
+    try {
+      if (!isHapticsEnabled()) return;
+      const pattern = VIBRATE_PATTERNS[kind] || 10;
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(pattern);
+      }
+      if (window.LexiLabApp && typeof window.LexiLabApp.haptic === 'function') {
+        window.LexiLabApp.haptic();
+      }
+    } catch (_) {}
+  }
+
   function tone(freqStart, freqEnd, durationSec, gainVal, type = 'sine', delaySec = 0) {
     try {
       if (!isFxEnabled()) return;
@@ -437,20 +462,71 @@
   }
 
   window.Fx = {
-    flip() {
-      tone(420, 560, 0.045, 0.03, 'triangle');
+    haptic(kind = 'tap') {
+      vibrate(kind);
     },
-    ok() {
-      tone(523.25, 523.25, 0.055, 0.045, 'sine', 0);
-      tone(659.25, 659.25, 0.08, 0.045, 'sine', 0.048);
+    tile() {
+      tone(640, 760, 0.038, 0.025, 'sine', 0);
+      tone(960, 1080, 0.03, 0.012, 'triangle', 0);
+      vibrate('tap');
+    },
+    flip() {
+      tone(420, 560, 0.045, 0.03, 'triangle', 0);
+      vibrate('tap');
+    },
+    ok(combo = 0) {
+      const steps = Math.min(Math.max(0, Number(combo) || 0), 12);
+      const mult = Math.pow(2, steps / 12);
+      tone(523.25 * mult, 523.25 * mult, 0.075, 0.042, 'sine', 0);
+      tone(659.25 * mult, 659.25 * mult, 0.095, 0.042, 'sine', 0.042);
+      tone(783.99 * mult, 783.99 * mult, 0.125, 0.024, 'triangle', 0.082);
+      vibrate('ok');
     },
     bad() {
-      tone(220, 180, 0.12, 0.04, 'triangle');
+      tone(245, 195, 0.11, 0.042, 'triangle', 0);
+      tone(185, 145, 0.14, 0.036, 'triangle', 0.065);
+      vibrate('bad');
     },
-    milestone() {
-      tone(523.25, 523.25, 0.06, 0.045, 'sine', 0);
-      tone(659.25, 659.25, 0.06, 0.045, 'sine', 0.055);
-      tone(783.99, 783.99, 0.11, 0.05, 'sine', 0.11);
+    milestone(combo = 5) {
+      const c = Number(combo) || 5;
+      const mult = c >= 10 ? 1.2599 : 1; // +major third on 10+ streak
+      tone(523.25 * mult, 523.25 * mult, 0.08, 0.045, 'sine', 0);
+      tone(659.25 * mult, 659.25 * mult, 0.08, 0.045, 'sine', 0.052);
+      tone(783.99 * mult, 783.99 * mult, 0.09, 0.045, 'sine', 0.104);
+      tone(1046.5 * mult, 1046.5 * mult, 0.18, 0.048, 'sine', 0.156);
+      if (c >= 10) {
+        tone(1318.5 * mult, 1318.5 * mult, 0.22, 0.025, 'triangle', 0.21);
+      }
+      vibrate('combo');
+    },
+    complete(isLegendary = false) {
+      tone(523.25, 523.25, 0.09, 0.045, 'sine', 0);
+      tone(659.25, 659.25, 0.09, 0.045, 'sine', 0.075);
+      tone(783.99, 783.99, 0.09, 0.045, 'sine', 0.15);
+      tone(987.77, 987.77, 0.11, 0.042, 'sine', 0.225);
+      tone(1046.5, 1046.5, 0.55, 0.048, 'sine', 0.30);
+      // Warm simultaneous major chord on final beat
+      tone(523.25, 523.25, 0.52, 0.028, 'triangle', 0.30);
+      tone(659.25, 659.25, 0.52, 0.028, 'triangle', 0.30);
+      tone(783.99, 783.99, 0.52, 0.028, 'triangle', 0.30);
+      if (isLegendary) {
+        tone(1318.51, 1318.51, 0.45, 0.024, 'sine', 0.36);
+        tone(1567.98, 1567.98, 0.48, 0.022, 'sine', 0.42);
+      }
+      vibrate('complete');
+    },
+    heartLost() {
+      tone(330, 220, 0.11, 0.025, 'sawtooth', 0);
+      tone(220, 155, 0.18, 0.04, 'triangle', 0.075);
+      vibrate('bad');
+    },
+    crackFix() {
+      tone(587.33, 587.33, 0.08, 0.042, 'sine', 0);
+      tone(739.99, 739.99, 0.08, 0.042, 'sine', 0.065);
+      tone(880.0, 880.0, 0.09, 0.042, 'sine', 0.13);
+      tone(1174.66, 1174.66, 0.36, 0.046, 'sine', 0.195);
+      tone(587.33, 587.33, 0.32, 0.022, 'triangle', 0.195);
+      vibrate('combo');
     }
   };
 })();
