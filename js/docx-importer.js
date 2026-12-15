@@ -29,10 +29,12 @@
 
     const cdCount = view.getUint16(eocdOffset + 10, true);
     const cdOffset = view.getUint32(eocdOffset + 16, true);
+    if (cdOffset >= len) throw new Error('Повреждённый каталог ZIP внутри .docx');
     const decoder = new TextDecoder('utf-8');
 
     let pos = cdOffset;
     for (let i = 0; i < cdCount; i++) {
+      if (pos + 46 > len) throw new Error('Неожиданный конец заголовка ZIP');
       if (view.getUint32(pos, true) !== 0x02014b50) break;
       const method = view.getUint16(pos + 10, true);
       const compSize = view.getUint32(pos + 20, true);
@@ -40,15 +42,17 @@
       const extraLen = view.getUint16(pos + 30, true);
       const commentLen = view.getUint16(pos + 32, true);
       const localHeaderOffset = view.getUint32(pos + 42, true);
+      if (pos + 46 + nameLen + extraLen + commentLen > len) throw new Error('Повреждённая запись каталога ZIP');
       const name = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
 
       if (name === targetName) {
-        if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+        if (localHeaderOffset + 30 > len || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
           throw new Error('Повреждён локальный заголовок ZIP');
         }
         const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
         const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
         const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        if (dataStart + compSize > len) throw new Error('Повреждённые сжатые данные внутри .docx');
         const compressed = bytes.subarray(dataStart, dataStart + compSize);
 
         if (method === 0) return decoder.decode(compressed);
@@ -86,10 +90,25 @@
     return sentences[0].trim();
   }
 
+  function collectBlockNodes(parent, out) {
+    if (!parent || !parent.childNodes) return;
+    for (let i = 0; i < parent.childNodes.length; i++) {
+      const node = parent.childNodes[i];
+      if (node.localName === 'tbl' || node.localName === 'p') {
+        out.push(node);
+      } else if (node.localName === 'sdt' || node.localName === 'sdtContent') {
+        collectBlockNodes(node, out);
+      }
+    }
+  }
+
   async function parseDocxFile(file) {
     const buf = await file.arrayBuffer();
     const xmlStr = await extractZipEntryText(buf, 'word/document.xml');
     const doc = new DOMParser().parseFromString(xmlStr, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      throw new Error('Повреждённый XML внутри .docx');
+    }
     const wNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 
     const items = [];
@@ -148,9 +167,11 @@
     if (!body) return [];
 
     let currentSection = file.name.replace(/\.docx$/i, '');
+    const blockNodes = [];
+    collectBlockNodes(body, blockNodes);
 
-    for (let i = 0; i < body.childNodes.length; i++) {
-      const node = body.childNodes[i];
+    for (let i = 0; i < blockNodes.length; i++) {
+      const node = blockNodes[i];
       if (node.localName === 'tbl') {
         const rows = node.getElementsByTagNameNS(wNS, 'tr');
         for (let r = 0; r < rows.length; r++) {

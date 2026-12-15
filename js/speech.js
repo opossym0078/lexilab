@@ -7,6 +7,8 @@
   // Lazy lookup maps from base vocabulary dataset
   let enToId = null;
   let exToId = null;
+  let baseEnById = null;
+  let baseExById = null;
 
   function normKey(s) {
     return (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -16,14 +18,18 @@
     if (enToId) return;
     enToId = new Map();
     exToId = new Map();
+    baseEnById = new Map();
+    baseExById = new Map();
     const cards = (window.VOCAB_BASE && window.VOCAB_BASE.cards) || [];
     for (const c of cards) {
       if (c.id && c.en) {
         const k = normKey(c.en);
+        baseEnById.set(c.id, k);
         if (!enToId.has(k)) enToId.set(k, c.id);
       }
       if (c.id && c.example) {
         const ek = normKey(c.example);
+        baseExById.set(c.id, ek);
         if (!exToId.has(ek)) exToId.set(ek, c.id);
       }
     }
@@ -326,11 +332,18 @@
     ensureIndex();
     const accKey = lang.toLowerCase().startsWith('en-us') ? 'us' : 'uk';
 
-    // Tier 1: Pre-generated studio Neural MP3
-    let cardId = opts.cardId || null;
-    const isExample = opts.kind === 'example' || (opts.raw && !cardId && exToId.has(normKey(rawStr)));
+    // Tier 1: Pre-generated studio Neural MP3 (verify text matches base card if edited via overrides)
+    const rawNorm = normKey(rawStr);
+    const isExample = opts.kind === 'example' || (opts.raw && !opts.cardId && exToId.has(rawNorm));
+    let cardId = null;
+    if (opts.cardId) {
+      const expectedText = isExample ? baseExById.get(opts.cardId) : baseEnById.get(opts.cardId);
+      if (expectedText && expectedText === rawNorm) {
+        cardId = opts.cardId;
+      }
+    }
     if (!cardId) {
-      cardId = isExample ? exToId.get(normKey(rawStr)) : enToId.get(normKey(rawStr));
+      cardId = isExample ? exToId.get(rawNorm) : enToId.get(rawNorm);
     }
 
     if (cardId) {
@@ -366,9 +379,9 @@
   }
 
   function preload(card) {
-    if (!card || !card.id || card.custom) return;
+    if (window.LexiLabApp || !card || !card.id || card.custom) return;
     ensureIndex();
-    if (!enToId.has(normKey(card.en))) return;
+    if (baseEnById.get(card.id) !== normKey(card.en)) return;
     const prefs = window.Store ? Store.getState().prefs : {};
     const accKey = (prefs.accent || 'en-GB').toLowerCase().startsWith('en-us') ? 'us' : 'uk';
     const url = `./audio/${accKey}/${card.id}.mp3`;
@@ -378,9 +391,9 @@
   }
 
   function preloadExample(card) {
-    if (!card || !card.id || card.custom || !card.example) return;
+    if (window.LexiLabApp || !card || !card.id || card.custom || !card.example) return;
     ensureIndex();
-    if (!exToId.has(normKey(card.example))) return;
+    if (baseExById.get(card.id) !== normKey(card.example)) return;
     const url = `./audio/ex/${card.id}.mp3`;
     if (preloadedUrls.has(url)) return;
     preloadedUrls.add(url);
@@ -427,12 +440,19 @@
   function vibrate(kind = 'tap') {
     try {
       if (!isHapticsEnabled()) return;
+      if (window.LexiLabApp) {
+        if (typeof window.LexiLabApp.hapticKind === 'function') {
+          window.LexiLabApp.hapticKind(kind);
+          return;
+        }
+        if (typeof window.LexiLabApp.haptic === 'function') {
+          window.LexiLabApp.haptic();
+          return;
+        }
+      }
       const pattern = VIBRATE_PATTERNS[kind] || 10;
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(pattern);
-      }
-      if (window.LexiLabApp && typeof window.LexiLabApp.haptic === 'function') {
-        window.LexiLabApp.haptic();
       }
     } catch (_) {}
   }
@@ -456,6 +476,12 @@
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + durationSec);
       osc.connect(gain);
       gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch (_) {}
+      };
       osc.start(t0);
       osc.stop(t0 + durationSec + 0.015);
     } catch (_) {}

@@ -821,13 +821,6 @@ h1, h2, h3 {
   gap: 8px;
   flex-shrink: 0;
 }
-.btn-kbd {
-  margin-left: 4px;
-  background: rgba(255, 255, 255, 0.18);
-  border-color: rgba(255, 255, 255, 0.34);
-  color: inherit;
-  font-size: 10.5px;
-}
 
 /* Mode Launcher Grid */
 .mode-pills-grid {
@@ -1174,22 +1167,6 @@ h1, h2, h3 {
   font-size: 12px;
   color: var(--text-soft);
   margin-top: 8px;
-}
-
-.kbd-hint {
-  text-align: center;
-  font-size: 12px;
-  color: var(--text-soft);
-  margin-top: 12px;
-}
-kbd {
-  display: inline-block;
-  padding: 1px 6px;
-  font-size: 11px;
-  font-family: var(--font-mono);
-  background: var(--surface-2);
-  border: 1px solid var(--border-strong);
-  border-radius: 5px;
 }
 
 /* ==========================================================================
@@ -1650,7 +1627,7 @@ kbd {
   border-top: 1px solid var(--border);
   padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
   z-index: 45;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: 2px;
 }
 [data-theme="dark"] .study-bottom-tabs {
@@ -1799,8 +1776,6 @@ kbd {
   body.study-mode:not(.lesson-focus) .study-left { flex: 1 1 auto; }
   .study-deck-select { max-width: 155px; padding: 6px 10px; font-size: 12.5px; }
   .study-meta-pill { padding: 5px 9px; font-size: 12px; }
-  .kbd-hint { display: none; }
-  .btn-kbd { display: none; }
   .swipe-hint { display: block; }
   .opt-key { display: none; }
 }
@@ -2243,4 +2218,13 @@ body.has-drawer .content {
   .summary-stats-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mm-tile { font-size: 12.5px; padding: 8px 8px; }
   .mm-board.is-dense .mm-tile { padding: 6px 7px; font-size: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

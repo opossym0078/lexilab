@@ -1,73 +1,31 @@
 // LexiLab: Mixed Lesson Engine & Match Madness
 (function () {
-  const M = () => window.Modes;
-  const esc = (s) => M().esc(s);
-  const shuffle = (arr) => M().shuffle(arr);
-  const cleanRuForQuiz = (ru) => M().cleanRuForQuiz(ru);
-  const matchAnswer = (inp, target, fullEn) => M().matchAnswer(inp, target, fullEn);
-  const highlightInSentence = (s, t) => M().highlightInSentence(s, t);
-  const sharesRuMeaning = (a, b) => M().sharesRuMeaning(a, b);
-  const maskHint = (t, lvl) => M().maskHint(t, lvl);
-  const buildQuizOptions = (c, all, dir) => M().buildQuizOptions(c, all, dir);
-  const formatScoreMeta = (ok, bad, combo) => M().formatScoreMeta(ok, bad, combo);
-  const normalizeEn = (s) => M().normalizeEn(s);
-  const buildClozeOptions = (c, all) => M().buildClozeOptions(c, all);
-
-  function hasCloze(c) {
-    return Boolean(c && c.example && c.cloze && c.example.toLowerCase().includes(c.cloze.toLowerCase()));
-  }
-
-  function speakEnOption(opt, card) {
-    if (!opt) return;
-    const opts = (card && normalizeEn(opt) === normalizeEn(card.en))
-      ? { cardId: card.id, kind: 'word' }
-      : { kind: 'word' };
-    Speech.speak(opt, opts);
-  }
-
-  const SPEAKER_SVG = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
-
-  function playFx(kind, arg) {
-    if (window.Fx && typeof window.Fx[kind] === 'function') {
-      window.Fx[kind](arg);
-    }
-  }
-
-  function syncChrome(opts) {
-    if (window.App && typeof window.App.updateStudyChrome === 'function') {
-      window.App.updateStudyChrome(opts);
-    }
-  }
-
-  function getDeckTitle(deckId) {
-    const d = Store.getAllDecks().find((x) => x.id === deckId);
-    return d ? d.short : deckId;
-  }
-
-  function shouldIgnoreKey(e) {
-    const mb = document.getElementById('modalBackdrop');
-    if (mb && !mb.classList.contains('hidden')) return true;
-    if (e.ctrlKey || e.metaKey || e.altKey) return true;
-    if (e.target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return true;
-    return false;
-  }
-
-  function shortRuForTile(ru) {
-    const cleaned = cleanRuForQuiz(ru);
-    if (cleaned.length <= 34) return cleaned;
-    const semi = cleaned.split(';')[0].trim();
-    if (semi.length >= 4 && semi.length <= 36) return semi;
-    const parts = cleaned.split(',').map((p) => p.trim()).filter(Boolean);
-    if (parts.length > 1) {
-      let acc = parts[0];
-      for (let i = 1; i < parts.length; i++) {
-        if ((acc + ', ' + parts[i]).length <= 34) acc += ', ' + parts[i];
-        else break;
-      }
-      if (acc.length <= 36) return acc;
-    }
-    return cleaned.slice(0, 32).replace(/[,\s;]+$/, '') + '…';
-  }
+  const U = window.LexiUtils;
+  const {
+    SPEAKER_SVG,
+    esc,
+    shuffle,
+    cleanRuForQuiz,
+    matchAnswer,
+    highlightInSentence,
+    sharesRuMeaning,
+    maskHint,
+    buildQuizOptions,
+    formatScoreMeta,
+    formatDurationMMSS,
+    normalizeEn,
+    buildClozeOptions,
+    hasCloze,
+    speakEnOption,
+    playFx,
+    syncChrome,
+    getDeckTitle,
+    shouldIgnoreKey,
+    shortRuForTile,
+    setCleanup,
+    setKeyHandler,
+    clearKeyHandler
+  } = U;
 
   // =========================================================================
   // 1. MIXED LESSON ENGINE (STANDARD / MISTAKES)
@@ -92,8 +50,16 @@
     cardErrors: {},
     finished: false,
     summaryData: null,
-    stepState: null
+    stepState: null,
+    wrongTimer: null
   };
+
+  function clearLessonWrongTimer() {
+    if (lessonState.wrongTimer) {
+      clearTimeout(lessonState.wrongTimer);
+      lessonState.wrongTimer = null;
+    }
+  }
 
   function selectLessonCards(opts) {
     const mode = opts.mode === 'mistakes' ? 'mistakes' : 'standard';
@@ -290,7 +256,10 @@
 
   function initTransientStepState(step) {
     if (!step) return null;
-    if (step.kind === 'recognize' || step.kind === 'cloze_choice') {
+    if (step.kind === 'recognize') {
+      return { answered: false, isCorrect: false, picked: '', _autoPlayed: false };
+    }
+    if (step.kind === 'cloze_choice') {
       return { answered: false, isCorrect: false, picked: '' };
     }
     if (step.kind === 'audio_choice') {
@@ -317,6 +286,7 @@
   }
 
   function startLesson(root, opts = {}) {
+    clearLessonWrongTimer();
     const mode = opts.mode === 'mistakes' ? 'mistakes' : 'standard';
     const sel = selectLessonCards(opts);
     const allCards = Store.getAllCards();
@@ -379,6 +349,7 @@
   }
 
   function advanceLessonStep(root) {
+    clearLessonWrongTimer();
     if (window.App && typeof window.App.hideCheckDrawer === 'function') App.hideCheckDrawer();
 
     if (lessonState.inRetryPhase) {
@@ -415,18 +386,13 @@
     renderLesson(root);
   }
 
-  function formatDurationMMSS(sec) {
-    const s = Math.max(0, Math.round(sec));
-    const m = Math.floor(s / 60);
-    const rem = String(s % 60).padStart(2, '0');
-    return `${m}:${rem}`;
-  }
-
   function renderLesson(root) {
-    M().setCleanup('lesson', () => {
+    clearKeyHandler();
+    setCleanup('lesson', () => {
+      clearLessonWrongTimer();
       Speech.stop();
       if (window.App && typeof window.App.hideCheckDrawer === 'function') App.hideCheckDrawer();
-      window.onkeydown = null;
+      clearKeyHandler();
     });
 
     if (!lessonState.active) {
@@ -666,7 +632,8 @@
         </div>
       `;
 
-      if (isEnRu && !st.answered) {
+      if (isEnRu && !st.answered && !st._autoPlayed) {
+        st._autoPlayed = true;
         Speech.speak(card.en, { cardId: card.id, kind: 'word' });
       }
       root.querySelector('#lsRecSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
@@ -696,7 +663,7 @@
           pickRec(opt);
         });
       });
-      window.onkeydown = (e) => {
+      setKeyHandler((e) => {
         if (shouldIgnoreKey(e)) return;
         if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = step.options[Number(e.key) - 1];
@@ -704,7 +671,7 @@
         } else if (e.key.toLowerCase() === 'r' && (isEnRu || st.answered)) {
           Speech.speak(card.en, { cardId: card.id, kind: 'word' });
         }
-      };
+      });
       return;
     }
 
@@ -779,7 +746,7 @@
         });
       });
 
-      window.onkeydown = (e) => {
+      setKeyHandler((e) => {
         if (shouldIgnoreKey(e)) return;
         if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = step.options[Number(e.key) - 1];
@@ -788,7 +755,7 @@
           if (card.example) Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true });
           else Speech.speak(card.en, { cardId: card.id, kind: 'word' });
         }
-      };
+      });
       return;
     }
 
@@ -857,7 +824,7 @@
       };
 
       root.querySelectorAll('[data-lsaudopt]').forEach((b) => b.addEventListener('click', () => pickAud(b.dataset.lsaudopt)));
-      window.onkeydown = (e) => {
+      setKeyHandler((e) => {
         if (shouldIgnoreKey(e)) return;
         if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = step.options[Number(e.key) - 1];
@@ -865,7 +832,7 @@
         } else if (e.key.toLowerCase() === 'r') {
           Speech.speak(card.en, { cardId: card.id, kind: 'word' });
         }
-      };
+      });
       return;
     }
 
@@ -930,8 +897,10 @@
           st.selectedRight = null;
           playFx('bad');
           renderLesson(root);
-          setTimeout(() => {
-            if (lessonState.stepState === st) {
+          clearLessonWrongTimer();
+          lessonState.wrongTimer = setTimeout(() => {
+            lessonState.wrongTimer = null;
+            if (lessonState.active && lessonState.stepState === st) {
               st.wrongPair = null;
               renderLesson(root);
             }
@@ -960,7 +929,6 @@
           else renderLesson(root);
         });
       });
-      window.onkeydown = null;
       return;
     }
 
@@ -1037,8 +1005,13 @@
     root.querySelector('#lsDicCtx')?.addEventListener('click', () => Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true }));
 
     const inp = root.querySelector('#lsTypeInput');
-    if (inp && !st.answered && window.innerWidth > 760) {
-      inp.focus();
+    if (inp) {
+      inp.addEventListener('input', () => {
+        st.userAnswer = inp.value;
+      });
+      if (!st.answered && window.innerWidth > 760) {
+        inp.focus();
+      }
     }
 
     const submitTyped = () => {
@@ -1070,12 +1043,12 @@
         submitTyped();
       }
     });
-    window.onkeydown = (e) => {
+    setKeyHandler((e) => {
       if (shouldIgnoreKey(e)) return;
       if (isDict && e.key.toLowerCase() === 'r') {
         Speech.speak(card.en, { cardId: card.id, kind: 'word' });
       }
-    };
+    });
   }
 
   // =========================================================================
@@ -1093,6 +1066,8 @@
     wrongPair: null,    // { lIdx, rIdx }
     matchedFlash: null, // Set of ids currently fading out
     timeLeft: 60.0,
+    endTime: 0,
+    roundId: 0,
     running: false,
     started: false,
     finished: false,
@@ -1101,6 +1076,7 @@
     wrongTimer: null,
     resizeTimer: null,
     resizeHandler: null,
+    pendingTimers: new Set(),
     score: 0,
     pairsMatched: 0,
     mistakes: 0,
@@ -1112,14 +1088,28 @@
   };
 
   function clearMatchTimers() {
+    mmState.roundId += 1;
     if (mmState.timerId) { clearInterval(mmState.timerId); mmState.timerId = null; }
     if (mmState.refillTimer) { clearTimeout(mmState.refillTimer); mmState.refillTimer = null; }
     if (mmState.wrongTimer) { clearTimeout(mmState.wrongTimer); mmState.wrongTimer = null; }
     if (mmState.resizeTimer) { clearTimeout(mmState.resizeTimer); mmState.resizeTimer = null; }
+    mmState.pendingTimers.forEach((id) => clearTimeout(id));
+    mmState.pendingTimers.clear();
     if (mmState.resizeHandler) {
       window.removeEventListener('resize', mmState.resizeHandler);
       mmState.resizeHandler = null;
     }
+  }
+
+  function scheduleMatchTimeout(fn, ms) {
+    const myRoundId = mmState.roundId;
+    const id = setTimeout(() => {
+      mmState.pendingTimers.delete(id);
+      if (myRoundId !== mmState.roundId || mmState.finished) return;
+      fn();
+    }, ms);
+    mmState.pendingTimers.add(id);
+    return id;
   }
 
   function computeAutoMatchPairs() {
@@ -1242,6 +1232,7 @@
     mmState.wrongPair = null;
     mmState.matchedFlash = new Set();
     mmState.timeLeft = 60.0;
+    mmState.endTime = 0;
     mmState.running = false;
     mmState.started = false;
     mmState.finished = false;
@@ -1285,8 +1276,12 @@
     if (mmState.running || mmState.finished) return;
     mmState.running = true;
     mmState.started = true;
+    mmState.endTime = Date.now() + mmState.timeLeft * 1000;
+    const tipEl = root.querySelector('.mm-tip');
+    if (tipEl) tipEl.textContent = 'Собирай пары как можно быстрее — новые подсыпаются пачками!';
+
     mmState.timerId = setInterval(() => {
-      mmState.timeLeft = Math.max(0, Number((mmState.timeLeft - 0.1).toFixed(1)));
+      mmState.timeLeft = Math.max(0, (mmState.endTime - Date.now()) / 1000);
       const tEl = root.querySelector('#mmTimerVal');
       if (tEl) {
         tEl.textContent = `${mmState.timeLeft.toFixed(1)}s`;
@@ -1301,11 +1296,69 @@
     }, 100);
   }
 
+  function syncMatchTileClasses(root) {
+    root.querySelectorAll('[data-mml]').forEach((btn) => {
+      const idx = Number(btn.dataset.mml);
+      const item = mmState.leftSlots[idx];
+      if (!item) return;
+      const isSel = mmState.selectedSide === 'L' && mmState.selectedSlot === idx;
+      const isWrong = Boolean(mmState.wrongPair && mmState.wrongPair.lIdx === idx);
+      const isOut = Boolean(mmState.matchedFlash && mmState.matchedFlash.has(item.id));
+      btn.classList.toggle('selected', isSel);
+      btn.classList.toggle('mm-wrong', isWrong);
+      btn.classList.toggle('mm-matched-out', isOut);
+      btn.disabled = isOut;
+    });
+    root.querySelectorAll('[data-mmr]').forEach((btn) => {
+      const idx = Number(btn.dataset.mmr);
+      const item = mmState.rightSlots[idx];
+      if (!item) return;
+      const isSel = mmState.selectedSide === 'R' && mmState.selectedSlot === idx;
+      const isWrong = Boolean(mmState.wrongPair && mmState.wrongPair.rIdx === idx);
+      const isOut = Boolean(mmState.matchedFlash && mmState.matchedFlash.has(item.id));
+      btn.classList.toggle('selected', isSel);
+      btn.classList.toggle('mm-wrong', isWrong);
+      btn.classList.toggle('mm-matched-out', isOut);
+      btn.disabled = isOut;
+    });
+  }
+
+  function syncMatchHud(root) {
+    const mult = getMatchMultiplier(mmState.combo);
+    const scoreEl = root.querySelector('.mm-score-pill strong');
+    if (scoreEl) scoreEl.textContent = String(mmState.score);
+    const multEl = root.querySelector('.mm-mult');
+    if (multEl) {
+      multEl.className = `mm-mult x${mult}`;
+      multEl.textContent = `×${mult}`;
+    }
+    const pairsEl = root.querySelector('.mm-hud-mid .badge');
+    if (pairsEl) pairsEl.textContent = `${mmState.pairsMatched} пар`;
+    const meta = document.getElementById('studyMetaPill');
+    if (meta) {
+      meta.innerHTML = formatScoreMeta(mmState.pairsMatched, mmState.mistakes, mmState.combo);
+      meta.classList.toggle('combo', mmState.combo >= 2);
+    }
+    const fill = document.getElementById('studyProgressFill');
+    const track = fill && fill.parentElement;
+    const isHot = mmState.combo >= 5 && mmState.combo < 10;
+    const isBlazing = mmState.combo >= 10;
+    if (fill) {
+      fill.classList.toggle('streak-hot', isHot);
+      fill.classList.toggle('streak-blazing', isBlazing);
+    }
+    if (track) {
+      track.classList.toggle('streak-hot', isHot);
+      track.classList.toggle('streak-blazing', isBlazing);
+    }
+  }
+
   function renderMatchMadness(root, deckId, forceReset = false) {
-    M().setCleanup('match', () => {
+    clearKeyHandler();
+    setCleanup('match', () => {
       clearMatchTimers();
       Speech.stop();
-      window.onkeydown = null;
+      clearKeyHandler();
     });
 
     if (forceReset || mmState.deckKey !== deckId || (!mmState.finished && mmState.leftSlots.every((x) => !x))) {
@@ -1495,7 +1548,7 @@
         mmState.selectedSide = side;
         mmState.selectedSlot = slotIdx;
         mmState.wrongPair = null;
-        renderMatchMadness(root, deckId, false);
+        syncMatchTileClasses(root);
         return;
       }
 
@@ -1524,22 +1577,22 @@
         }
 
         mmState.matchedFlash.add(lItem.id);
-        renderMatchMadness(root, deckId, false);
+        syncMatchTileClasses(root);
+        syncMatchHud(root);
 
         const matchedId = lItem.id;
-        setTimeout(() => {
-          if (mmState.finished) return;
+        scheduleMatchTimeout(() => {
           if (mmState.leftSlots[lIdx] && mmState.leftSlots[lIdx].id === matchedId) mmState.leftSlots[lIdx] = null;
           if (mmState.rightSlots[rIdx] && mmState.rightSlots[rIdx].id === matchedId) mmState.rightSlots[rIdx] = null;
           mmState.matchedFlash.delete(matchedId);
 
           const emptyCount = mmState.leftSlots.filter((x) => !x).length;
-          if (emptyCount >= 2) {
+          if (emptyCount >= 2 || emptyCount === mmState.slotCount) {
             if (mmState.refillTimer) clearTimeout(mmState.refillTimer);
-            mmState.refillTimer = setTimeout(() => {
-              if (mmState.finished) return;
+            mmState.refillTimer = scheduleMatchTimeout(() => {
+              mmState.refillTimer = null;
               const avail = mmState.leftSlots.filter((x) => !x).length;
-              if (avail >= 2) fillMatchSlots(avail);
+              if (avail >= 2 || avail === mmState.slotCount) fillMatchSlots(avail);
               renderMatchMadness(root, deckId, false);
             }, 220);
           }
@@ -1552,11 +1605,13 @@
         const missed = mmState.pool.find((c) => c.id === lItem.id);
         if (missed) mmState.missedCards.push(missed);
         playFx('bad');
-        renderMatchMadness(root, deckId, false);
+        syncMatchTileClasses(root);
+        syncMatchHud(root);
         if (mmState.wrongTimer) clearTimeout(mmState.wrongTimer);
-        mmState.wrongTimer = setTimeout(() => {
+        mmState.wrongTimer = scheduleMatchTimeout(() => {
+          mmState.wrongTimer = null;
           mmState.wrongPair = null;
-          renderMatchMadness(root, deckId, false);
+          syncMatchTileClasses(root);
         }, 360);
       }
     };
@@ -1568,25 +1623,22 @@
     root.querySelectorAll('[data-mml]').forEach((b) => b.addEventListener('click', () => handleSlotTap('L', Number(b.dataset.mml))));
     root.querySelectorAll('[data-mmr]').forEach((b) => b.addEventListener('click', () => handleSlotTap('R', Number(b.dataset.mmr))));
 
-    if (mmState.resizeHandler) {
-      window.removeEventListener('resize', mmState.resizeHandler);
-    }
-    mmState.resizeHandler = () => {
-      if (mmState.resizeTimer) clearTimeout(mmState.resizeTimer);
-      mmState.resizeTimer = setTimeout(() => {
-        const curPref = Store.getState().prefs.matchPairs;
-        const isAuto = !curPref || curPref === 'auto';
-        if (isAuto && !mmState.started && !mmState.finished) {
-          const nextAuto = resolveMatchSlotCount(mmState.pool.length);
-          if (nextAuto !== mmState.slotCount) {
-            renderMatchMadness(root, deckId, true);
+    if (!mmState.resizeHandler) {
+      mmState.resizeHandler = () => {
+        if (mmState.resizeTimer) clearTimeout(mmState.resizeTimer);
+        mmState.resizeTimer = setTimeout(() => {
+          const curPref = Store.getState().prefs.matchPairs;
+          const isAuto = !curPref || curPref === 'auto';
+          if (isAuto && !mmState.started && !mmState.finished) {
+            const nextAuto = resolveMatchSlotCount(mmState.pool.length);
+            if (nextAuto !== mmState.slotCount) {
+              renderMatchMadness(root, deckId, true);
+            }
           }
-        }
-      }, 200);
-    };
-    window.addEventListener('resize', mmState.resizeHandler);
-
-    window.onkeydown = null;
+        }, 200);
+      };
+      window.addEventListener('resize', mmState.resizeHandler);
+    }
   }
 
   window.LessonEngine = {

@@ -1,0 +1,38 @@
+plugins { id 'com.android.application' }
+def vc = (System.getenv('VC') ?: '1') as Integer
+android {
+    namespace 'io.github.opossym0078.lexilab'
+    compileSdk 34
+    defaultConfig {
+        applicationId 'io.github.opossym0078.lexilab'
+        minSdk 27
+        targetSdk 34
+        versionCode vc
+        versionName "2.4.${vc}"
+    }
+    androidResources {
+        noCompress 'mp3'
+    }
+    signingConfigs {
+        rel {
+            storeFile file(System.getenv('KS'))
+            storePassword System.getenv('KS_PASS')
+            keyAlias System.getenv('K_ALIAS')
+            keyPassword System.getenv('K_PASS')
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.rel
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}

@@ -1,12 +1,28 @@
 // LexiLab Main App Controller: Topbar, Focus Chrome, Home Warm-up, Dictionary, .docx Importer & Sync
 (function () {
-  const esc = (s) => Modes.esc(s);
+  const U = window.LexiUtils;
+  const { esc, CHECK_SVG, buildQuizOptions, cleanRuForQuiz, highlightInSentence } = U;
 
   let currentView = 'home';
   const dictFilter = { q: '', deck: 'all', status: 'all' };
   let pendingImport = null;
   let pendingLessonOpts = null;
   let drawerContinueFn = null;
+  let lastStudySelectKey = '';
+  let dictSearchTimer = null;
+  let dictObserver = null;
+  let dictRenderState = { items: [], rendered: 0 };
+
+  function disconnectDictResources() {
+    if (dictSearchTimer) {
+      clearTimeout(dictSearchTimer);
+      dictSearchTimer = null;
+    }
+    if (dictObserver) {
+      dictObserver.disconnect();
+      dictObserver = null;
+    }
+  }
 
   const TRAINING_VIEWS = new Set(['lesson', 'match', 'sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
 
@@ -534,14 +550,18 @@
         selEl.classList.remove('hidden');
         if (modeTitleEl) modeTitleEl.classList.add('hidden');
         const sel = Store.getState().prefs.selectedDeck || 'all';
-        const decks = Store.getAllDecks();
         const hardCount = Store.getStudyCards('hard').length;
-        const opts = [
-          { id: 'all', label: `Колоды (${Store.getStudyCards('all').length})` },
-          ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getStudyCards(d.id).length})` })),
-          ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : [])
-        ];
-        selEl.innerHTML = opts.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+        const selectKey = `${currentView}|${Store.getStructureVersion()}|${hardCount}|${sel}`;
+        if (selectKey !== lastStudySelectKey) {
+          lastStudySelectKey = selectKey;
+          const decks = Store.getAllDecks();
+          const opts = [
+            { id: 'all', label: `Колоды (${Store.getStudyCards('all').length})` },
+            ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getStudyCards(d.id).length})` })),
+            ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : [])
+          ];
+          selEl.innerHTML = opts.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
+        }
       }
     }
 
@@ -566,7 +586,8 @@
 
   function navigate(view, opts = {}) {
     hideCheckDrawer();
-    Modes.cleanup();
+    disconnectDictResources();
+    U.cleanup();
     closeSettingsPopover();
     if (opts.deck) Store.setPref('selectedDeck', opts.deck);
     if (view === 'lesson') {
@@ -612,8 +633,6 @@
   // =========================================================================
   // HOME WARM-UP HELPER (1-question widget)
   // =========================================================================
-  const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
-
   function pickWarmupQuestion() {
     const allCards = Store.getAllCards();
     const studyCards = Store.getStudyCards('all');
@@ -631,7 +650,7 @@
     const pool = priority.length ? priority : studyCards;
     const card = pool[Math.floor(Math.random() * pool.length)];
 
-    const built = Modes.buildQuizOptions(card, allCards, 'en-ru');
+    const built = buildQuizOptions(card, allCards, 'en-ru');
     homeWarmup.card = card;
     homeWarmup.answer = built.answer;
     homeWarmup.options = built.options;
@@ -657,7 +676,7 @@
   function answerWarmup(opt, container) {
     if (!homeWarmup.card || homeWarmup.answered) return;
     const card = homeWarmup.card;
-    const expectedAnswer = homeWarmup.answer || Modes.cleanRuForQuiz(card.ru);
+    const expectedAnswer = homeWarmup.answer || cleanRuForQuiz(card.ru);
     homeWarmup.picked = opt;
     homeWarmup.isCorrect = opt === expectedAnswer;
     homeWarmup.answered = true;
@@ -674,8 +693,7 @@
 
   function renderWarmupInner(container) {
     if (!container) return;
-    const allCards = Store.getAllCards();
-    if (!homeWarmup.card || Store.isCardKnown(homeWarmup.card.id) || !allCards.some((c) => c.id === homeWarmup.card.id)) {
+    if (!homeWarmup.card || Store.isCardKnown(homeWarmup.card.id) || !Store.getCardById(homeWarmup.card.id)) {
       pickWarmupQuestion();
     }
     const card = homeWarmup.card;
@@ -691,7 +709,7 @@
       container.querySelector('#wuOpenDict')?.addEventListener('click', () => navigate('dictionary'));
       return;
     }
-    const expectedAnswer = homeWarmup.answer || Modes.cleanRuForQuiz(card.ru);
+    const expectedAnswer = homeWarmup.answer || cleanRuForQuiz(card.ru);
 
     container.innerHTML = `
       <div class="warmup-top">
@@ -726,7 +744,7 @@
       ${homeWarmup.answered ? `
         <div class="feedback-banner ${homeWarmup.isCorrect ? 'ok' : 'bad'}" style="margin-top:12px;">
           <strong>${homeWarmup.isCorrect ? 'Точно!' : 'Запомни:'}</strong> ${esc(card.ru)}
-          ${card.example ? `<div style="margin-top:4px; color:var(--text-muted); font-size:13px;">${Modes.highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
+          ${card.example ? `<div style="margin-top:4px; color:var(--text-muted); font-size:13px;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
           <button class="btn sm tinted" id="wuOpenSprint">Открыть полный спринт</button>
@@ -986,69 +1004,102 @@
     };
   }
 
+  const DICT_BATCH = 80;
+  const DICT_STATUS_NAME = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено', known: 'Знакомое' };
+  const DICT_STATUS_CLS = { new: '', learning: 'primary', hard: 'danger', mastered: 'success', known: 'known' };
+
+  function renderDictRowHtml(c) {
+    const st = Store.getCardStatus(c.id);
+    const isKnown = st === 'known';
+    return `
+      <div class="dict-row" data-cardid="${esc(c.id)}">
+        <span class="dict-status-dot ${st}" title="${DICT_STATUS_NAME[st]}"></span>
+        <div class="dict-main">
+          <div class="dict-head">
+            <strong>${esc(c.en)}</strong>
+            ${c.ipa ? `<span class="dict-ipa">${esc(c.ipa)}</span>` : ''}
+            <span class="badge ${DICT_STATUS_CLS[st]}" data-dictbadge>${DICT_STATUS_NAME[st]}</span>
+          </div>
+          <div class="dict-ru">${esc(c.ru)}</div>
+          ${c.example ? `<div class="dict-ex">${esc(c.example)}</div>` : ''}
+          ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
+        </div>
+        <div class="dict-actions">
+          <button class="icon-btn sm ${isKnown ? 'is-known' : ''}" data-toggleknown="${esc(c.id)}" title="${isKnown ? 'Вернуть в тренировки' : 'Отметить как знакомое'}">
+            ${CHECK_SVG}
+          </button>
+          <button class="icon-btn sm" data-speak="${esc(c.en)}" data-speakid="${esc(c.id)}" title="Озвучить">
+            <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+          </button>
+          <button class="icon-btn sm" data-edit="${esc(c.id)}" title="Редактировать">
+            <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  function appendNextDictBatch(listEl) {
+    if (!listEl) return;
+    const { items, rendered } = dictRenderState;
+    if (rendered >= items.length) return;
+    const nextEnd = Math.min(items.length, rendered + DICT_BATCH);
+    const html = items.slice(rendered, nextEnd).map(renderDictRowHtml).join('');
+    dictRenderState.rendered = nextEnd;
+
+    const oldSentinel = listEl.querySelector('#dictSentinel');
+    if (oldSentinel) oldSentinel.remove();
+    listEl.insertAdjacentHTML('beforeend', html);
+
+    if (nextEnd < items.length) {
+      if (typeof IntersectionObserver !== 'undefined') {
+        const sentinel = document.createElement('div');
+        sentinel.id = 'dictSentinel';
+        sentinel.style.height = '1px';
+        listEl.appendChild(sentinel);
+        if (!dictObserver) {
+          dictObserver = new IntersectionObserver((entries) => {
+            if (entries.some((e) => e.isIntersecting)) {
+              appendNextDictBatch(listEl);
+            }
+          }, { rootMargin: '320px' });
+        }
+        dictObserver.observe(sentinel);
+      } else {
+        const moreBtn = document.createElement('button');
+        moreBtn.id = 'dictSentinel';
+        moreBtn.type = 'button';
+        moreBtn.className = 'btn subtle sm';
+        moreBtn.style.margin = '8px auto';
+        moreBtn.textContent = `Показать ещё (${items.length - nextEnd})`;
+        moreBtn.addEventListener('click', () => appendNextDictBatch(listEl));
+        listEl.appendChild(moreBtn);
+      }
+    }
+  }
+
   function updateDictionaryList(root) {
     const listEl = root.querySelector('#dictList');
     const countEl = root.querySelector('#dictCount');
     const clearBtn = root.querySelector('#dictSearchClear');
     if (!listEl) return;
 
+    if (dictObserver) {
+      dictObserver.disconnect();
+      dictObserver = null;
+    }
+
     const { items, total } = getFilteredDictCards();
     if (countEl) countEl.textContent = `${items.length} из ${total}`;
     if (clearBtn) clearBtn.classList.toggle('hidden', !dictFilter.q);
 
-    const statusName = { new: 'Новое', learning: 'В работе', hard: 'Сложное', mastered: 'Выучено', known: 'Знакомое' };
-    const statusCls = { new: '', learning: 'primary', hard: 'danger', mastered: 'success', known: 'known' };
-
-    listEl.innerHTML = items.length ? items.map((c) => {
-      const st = Store.getCardStatus(c.id);
-      const isKnown = st === 'known';
-      return `
-        <div class="dict-row">
-          <span class="dict-status-dot ${st}" title="${statusName[st]}"></span>
-          <div class="dict-main">
-            <div class="dict-head">
-              <strong>${esc(c.en)}</strong>
-              ${c.ipa ? `<span class="dict-ipa">${esc(c.ipa)}</span>` : ''}
-              <span class="badge ${statusCls[st]}">${statusName[st]}</span>
-            </div>
-            <div class="dict-ru">${esc(c.ru)}</div>
-            ${c.example ? `<div class="dict-ex">${esc(c.example)}</div>` : ''}
-            ${c.note ? `<div style="font-size:12px; color:var(--amber); margin-top:4px;">${esc(c.note)}</div>` : ''}
-          </div>
-          <div class="dict-actions">
-            <button class="icon-btn sm ${isKnown ? 'is-known' : ''}" data-toggleknown="${esc(c.id)}" title="${isKnown ? 'Вернуть в тренировки' : 'Отметить как знакомое'}">
-              ${CHECK_SVG}
-            </button>
-            <button class="icon-btn sm" data-speak="${esc(c.en)}" data-speakid="${esc(c.id)}" title="Озвучить">
-              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-            </button>
-            <button class="icon-btn sm" data-edit="${esc(c.id)}" title="Редактировать">
-              <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('') : '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>';
-
-    listEl.querySelectorAll('[data-toggleknown]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const card = Store.getAllCards().find((x) => x.id === b.dataset.toggleknown);
-        if (!card) return;
-        const nowKnown = Store.toggleCardKnown(card.id);
-        toast(nowKnown ? `«${card.en}» отмечено как знакомое` : `«${card.en}» возвращено в тренировки`);
-        updateDictionaryList(root);
-      });
-    });
-
-    listEl.querySelectorAll('[data-speak]').forEach((b) => {
-      b.addEventListener('click', () => Speech.speak(b.dataset.speak, { cardId: b.dataset.speakid, kind: 'word' }));
-    });
-    listEl.querySelectorAll('[data-edit]').forEach((b) => {
-      b.addEventListener('click', () => {
-        const card = Store.getAllCards().find((x) => x.id === b.dataset.edit);
-        if (card) openCardModal(card);
-      });
-    });
+    dictRenderState = { items, rendered: 0 };
+    listEl.innerHTML = '';
+    if (!items.length) {
+      listEl.innerHTML = '<div class="card" style="text-align:center; color:var(--text-muted);">Ничего не найдено по текущим фильтрам.</div>';
+      return;
+    }
+    appendNextDictBatch(listEl);
   }
 
   function renderDictionary(root) {
@@ -1097,12 +1148,61 @@
 
     updateDictionaryList(root);
 
+    const listEl = root.querySelector('#dictList');
+    listEl?.addEventListener('click', (e) => {
+      const toggleBtn = e.target.closest('[data-toggleknown]');
+      if (toggleBtn) {
+        const card = Store.getCardById(toggleBtn.dataset.toggleknown);
+        if (!card) return;
+        const nowKnown = Store.toggleCardKnown(card.id);
+        toast(nowKnown ? `«${card.en}» отмечено как знакомое` : `«${card.en}» возвращено в тренировки`);
+        if (dictFilter.status === 'all') {
+          const row = toggleBtn.closest('.dict-row');
+          const st = Store.getCardStatus(card.id);
+          if (row) {
+            const dot = row.querySelector('.dict-status-dot');
+            if (dot) dot.className = `dict-status-dot ${st}`;
+            const badge = row.querySelector('[data-dictbadge]');
+            if (badge) {
+              badge.className = `badge ${DICT_STATUS_CLS[st]}`;
+              badge.textContent = DICT_STATUS_NAME[st];
+            }
+            toggleBtn.classList.toggle('is-known', st === 'known');
+            toggleBtn.title = st === 'known' ? 'Вернуть в тренировки' : 'Отметить как знакомое';
+          }
+        } else {
+          updateDictionaryList(root);
+        }
+        return;
+      }
+      const speakBtn = e.target.closest('[data-speak]');
+      if (speakBtn) {
+        Speech.speak(speakBtn.dataset.speak, { cardId: speakBtn.dataset.speakid, kind: 'word' });
+        return;
+      }
+      const editBtn = e.target.closest('[data-edit]');
+      if (editBtn) {
+        const card = Store.getCardById(editBtn.dataset.edit);
+        if (card) openCardModal(card);
+      }
+    });
+
     const search = root.querySelector('#dictSearch');
+    const clearBtn = root.querySelector('#dictSearchClear');
     search?.addEventListener('input', () => {
       dictFilter.q = search.value;
-      updateDictionaryList(root);
+      if (clearBtn) clearBtn.classList.toggle('hidden', !dictFilter.q);
+      if (dictSearchTimer) clearTimeout(dictSearchTimer);
+      dictSearchTimer = setTimeout(() => {
+        dictSearchTimer = null;
+        if (currentView === 'dictionary') updateDictionaryList(root);
+      }, 100);
     });
-    root.querySelector('#dictSearchClear')?.addEventListener('click', () => {
+    clearBtn?.addEventListener('click', () => {
+      if (dictSearchTimer) {
+        clearTimeout(dictSearchTimer);
+        dictSearchTimer = null;
+      }
       dictFilter.q = '';
       if (search) { search.value = ''; search.focus(); }
       updateDictionaryList(root);
@@ -1223,19 +1323,28 @@
     document.getElementById('modalBackdrop')?.classList.add('hidden');
   }
 
-  async function handlePairingCode(raw) {
-    const { token, gistId } = Store.decodePairingCode(raw);
-    Store.setGistConfig({ token, gistId, autoSync: true });
-    toast('Подключаю синхронизацию...');
-    await Store.syncGist('sync');
-    applyThemeAndAccent();
-    updateSyncIndicator();
-    renderCurrentView(false);
-    const topPop = document.getElementById('topSettingsPopover');
-    if (topPop && !topPop.classList.contains('hidden')) {
-      renderTopSettingsPopover();
+  async function handlePairingCode(raw, opts = {}) {
+    try {
+      const { token, gistId } = Store.decodePairingCode(raw);
+      Store.setGistConfig({ token, gistId, autoSync: true });
+      toast('Подключаю синхронизацию...');
+      await Store.syncGist('sync');
+      applyThemeAndAccent();
+      updateSyncIndicator();
+      renderCurrentView(false);
+      const topPop = document.getElementById('topSettingsPopover');
+      if (topPop && !topPop.classList.contains('hidden')) {
+        renderTopSettingsPopover();
+      }
+      toast('Синхронизация подключена!');
+    } catch (err) {
+      updateSyncIndicator();
+      if (opts.silentThrow) {
+        toast((err && err.message) || 'Не удалось подключить синхронизацию');
+        return;
+      }
+      throw err;
     }
-    toast('Синхронизация подключена!');
   }
 
   function handleBack() {
@@ -1328,7 +1437,11 @@
     };
 
     dz?.addEventListener('click', () => fi.click());
-    fi?.addEventListener('change', (e) => handleFile(e.target.files[0]));
+    fi?.addEventListener('change', (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      handleFile(f);
+    });
     dz?.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
     dz?.addEventListener('dragleave', () => dz.classList.remove('dragover'));
     dz?.addEventListener('drop', (e) => {
@@ -1401,10 +1514,11 @@
     root.querySelector('#btnImportJsonTrigger')?.addEventListener('click', () => jfi.click());
     jfi?.addEventListener('change', async (e) => {
       const f = e.target.files[0];
+      e.target.value = '';
       if (!f) return;
       try {
         const txt = await f.text();
-        Store.importJSON(txt);
+        Store.importJSON(txt, { markDirty: true });
         applyThemeAndAccent();
         toast('Прогресс успешно восстановлен!');
         renderSyncAndImport(root);
@@ -1456,10 +1570,38 @@
     `;
   }
 
+  function applyBackgroundSyncResult(res) {
+    if (!res || !res.localChanged) return;
+    applyThemeAndAccent();
+    updateGlobalBadges();
+    updateSyncIndicator();
+    if (currentView === 'home' || currentView === 'modes-hub') {
+      renderCurrentView(false);
+    } else if (currentView === 'dictionary') {
+      updateDictionaryList(document.getElementById('viewRoot'));
+    } else {
+      toast('Прогресс обновлён из облака');
+    }
+  }
+
   // =========================================================================
   // INIT
   // =========================================================================
   function init() {
+    if (window.LexiLabApp && typeof window.LexiLabApp.insetTop === 'function') {
+      try {
+        const topDp = Number(window.LexiLabApp.insetTop()) || 0;
+        if (topDp > 0) document.documentElement.style.setProperty('--sat', `${topDp}px`);
+      } catch (_) {}
+    }
+
+    window.addEventListener('error', (e) => {
+      console.warn('LexiLab error:', e.message || e.error);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      console.warn('LexiLab unhandled rejection:', e.reason);
+    });
+
     applyThemeAndAccent();
     updateSyncIndicator();
     Store.subscribe(() => {
@@ -1620,9 +1762,7 @@
     } else {
       const g = Store.getState().gist || {};
       if (g.token && g.autoSync !== false && navigator.onLine !== false) {
-        Store.syncGist('sync').then((res) => {
-          if (res && res.localChanged) renderCurrentView(false);
-        }).catch(() => {});
+        Store.syncGist('sync').then(applyBackgroundSyncResult).catch(() => {});
       }
     }
 
@@ -1631,9 +1771,7 @@
       if (!g.token || g.autoSync === false || navigator.onLine === false) return;
       const ageMs = g.lastSync ? (Date.now() - new Date(g.lastSync).getTime()) : Infinity;
       if (ageMs > 20000) {
-        Store.syncGist('sync').then((res) => {
-          if (res && res.localChanged) renderCurrentView(false);
-        }).catch(() => {});
+        Store.syncGist('sync').then(applyBackgroundSyncResult).catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', () => {

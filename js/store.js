@@ -6,6 +6,7 @@
   const defaultState = () => ({
     updatedAt: 0,
     srs: {},          // cardId -> { reps, interval, ease, due, lapses, lastRated, needFix }
+    srsResetMeta: {}, // cardId -> reset timestamp (tombstone for Gist merge)
     pathProgress: {}, // nodeId -> { lessons, lastDone, gold, goldAt, repairedAt }
     customCards: [],  // user-added or .docx-imported cards
     customDecks: [],  // user-created decks via .docx import
@@ -15,6 +16,7 @@
     knownIds: [],     // user-marked already-known word ids (excluded from training queues)
     knownMeta: {},    // cardId -> { known: boolean, ts: number }
     stories: [],      // Mode 5 saved mini-stories
+    deletedStoryMeta: {}, // storyId -> deleted timestamp (tombstone for Gist merge)
     stats: {          // date YYYY-MM-DD -> { reviewed, correct, xp, lessons }
       days: {},
       bestCombo: 0,
@@ -48,6 +50,16 @@
     }
   });
 
+  function pruneTimestampMap(meta, limit = 100) {
+    if (!meta || typeof meta !== 'object') return {};
+    const entries = Object.entries(meta)
+      .map(([k, v]) => [k, Number(v) || 0])
+      .filter(([, ts]) => ts > 0);
+    if (entries.length <= limit) return Object.fromEntries(entries);
+    entries.sort((a, b) => b[1] - a[1]);
+    return Object.fromEntries(entries.slice(0, limit));
+  }
+
   function normalizeState(parsed, keepGist = null) {
     const def = defaultState();
     const src = (parsed && typeof parsed === 'object') ? parsed : {};
@@ -66,6 +78,15 @@
     for (const id of deletedIds) {
       if (!deletedMeta[id]) deletedMeta[id] = updatedAt || 1;
     }
+
+    const srsResetMeta = {};
+    if (src.srsResetMeta && typeof src.srsResetMeta === 'object') {
+      for (const [k, v] of Object.entries(src.srsResetMeta)) {
+        const ts = Number(v) || 0;
+        if (ts > 0) srsResetMeta[k] = ts;
+      }
+    }
+    const deletedStoryMeta = pruneTimestampMap(src.deletedStoryMeta, 100);
 
     const rawGist = keepGist || { ...def.gist, ...(src.gist || {}) };
     if (typeof rawGist.autoSync !== 'boolean') rawGist.autoSync = true;
@@ -89,6 +110,7 @@
       ...src,
       updatedAt,
       srs: { ...(src.srs || {}) },
+      srsResetMeta,
       pathProgress,
       customCards: Array.isArray(src.customCards) ? [...src.customCards] : [],
       customDecks: Array.isArray(src.customDecks) ? [...src.customDecks] : [],
@@ -98,6 +120,7 @@
       knownIds,
       knownMeta,
       stories: Array.isArray(src.stories) ? [...src.stories] : [],
+      deletedStoryMeta,
       stats: {
         ...def.stats,
         ...(src.stats || {}),
@@ -129,6 +152,61 @@
   let syncInFlight = null;
   let pendingSync = false;
   let autoSyncTimer = null;
+  let lastQuotaToastAt = 0;
+
+  // Derived O(1) caches + monotonic version counters
+  let cache = null;
+  let structureVersion = 1;
+  let stateVersion = 1;
+
+  function invalidateCache(bumpStructure = true) {
+    cache = null;
+    if (bumpStructure) structureVersion += 1;
+  }
+
+  function ensureCache() {
+    if (cache) return cache;
+    const baseDecks = (window.VOCAB_BASE && window.VOCAB_BASE.decks) || [];
+    const baseCards = (window.VOCAB_BASE && window.VOCAB_BASE.cards) || [];
+    const knownSet = new Set(Array.isArray(state.knownIds) ? state.knownIds : []);
+    const deletedSet = new Set(Array.isArray(state.deletedIds) ? state.deletedIds : []);
+    const overrides = state.overrides || {};
+    const allDecks = [...baseDecks, ...(state.customDecks || [])];
+
+    const allCards = [];
+    const cardsById = new Map();
+    const cardsByDeck = new Map();
+    const studyCardsByDeck = new Map();
+    const allStudy = [];
+
+    for (const raw of [...baseCards, ...(state.customCards || [])]) {
+      if (!raw || !raw.id || deletedSet.has(raw.id)) continue;
+      const card = overrides[raw.id] ? { ...raw, ...overrides[raw.id] } : raw;
+      allCards.push(card);
+      cardsById.set(card.id, card);
+
+      let deckArr = cardsByDeck.get(card.deck);
+      if (!deckArr) {
+        deckArr = [];
+        cardsByDeck.set(card.deck, deckArr);
+      }
+      deckArr.push(card);
+
+      if (!knownSet.has(card.id)) {
+        allStudy.push(card);
+        let studyArr = studyCardsByDeck.get(card.deck);
+        if (!studyArr) {
+          studyArr = [];
+          studyCardsByDeck.set(card.deck, studyArr);
+        }
+        studyArr.push(card);
+      }
+    }
+    studyCardsByDeck.set('__all__', allStudy);
+
+    cache = { knownSet, deletedSet, allDecks, allCards, cardsById, cardsByDeck, studyCardsByDeck };
+    return cache;
+  }
 
   function notifyListeners() {
     listeners.forEach((fn) => fn(state, syncStatus));
@@ -141,10 +219,18 @@
 
   function save(markDirty = false) {
     if (markDirty) state.updatedAt = Date.now();
+    stateVersion += 1;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (e) {
       console.warn('Failed to save state:', e);
+      const now = Date.now();
+      if (now - lastQuotaToastAt > 15000) {
+        lastQuotaToastAt = now;
+        if (window.App && typeof window.App.toast === 'function') {
+          window.App.toast('Не удалось сохранить данные: память браузера переполнена');
+        }
+      }
     }
     notifyListeners();
     if (markDirty) scheduleAutoSync();
@@ -440,21 +526,23 @@
   }
 
   function isCardKnown(cardId) {
-    return Array.isArray(state.knownIds) && state.knownIds.includes(cardId);
+    return ensureCache().knownSet.has(cardId);
   }
 
   function setCardKnown(cardId, known = true) {
     if (!Array.isArray(state.knownIds)) state.knownIds = [];
     if (!state.knownMeta || typeof state.knownMeta !== 'object') state.knownMeta = {};
-    const exists = state.knownIds.includes(cardId);
+    const exists = ensureCache().knownSet.has(cardId);
     const ts = Date.now();
     if (known && !exists) {
       state.knownIds.push(cardId);
       state.knownMeta[cardId] = { known: true, ts };
+      invalidateCache(true);
       save(true);
     } else if (!known && exists) {
       state.knownIds = state.knownIds.filter((id) => id !== cardId);
       state.knownMeta[cardId] = { known: false, ts };
+      invalidateCache(true);
       save(true);
     }
     return isCardKnown(cardId);
@@ -465,40 +553,46 @@
   }
 
   function getAllDecks() {
-    const base = (window.VOCAB_BASE && window.VOCAB_BASE.decks) || [];
-    return [...base, ...state.customDecks];
+    return ensureCache().allDecks.slice();
   }
 
   function getAllCards() {
-    const base = (window.VOCAB_BASE && window.VOCAB_BASE.cards) || [];
-    const deleted = new Set(state.deletedIds || []);
-    const merged = [...base, ...state.customCards]
-      .filter((c) => !deleted.has(c.id))
-      .map((c) => (state.overrides[c.id] ? { ...c, ...state.overrides[c.id] } : c));
-    return merged;
+    return ensureCache().allCards.slice();
+  }
+
+  function getCardById(cardId) {
+    return ensureCache().cardsById.get(cardId) || null;
   }
 
   function getCardsByDeck(deckId) {
-    const all = getAllCards();
-    if (!deckId || deckId === 'all' || deckId === 'fixes') return all;
-    if (deckId === 'hard') return all.filter((c) => {
-      if (isCardKnown(c.id)) return false;
-      const s = state.srs[c.id];
-      return s && (s.lapses > 0 || s.ease < 2.2);
-    });
-    return all.filter((c) => c.deck === deckId);
+    const c = ensureCache();
+    if (!deckId || deckId === 'all' || deckId === 'fixes') return c.allCards.slice();
+    if (deckId === 'hard') {
+      return c.allCards.filter((card) => {
+        if (c.knownSet.has(card.id)) return false;
+        const s = state.srs[card.id];
+        return s && (s.lapses > 0 || s.ease < 2.2);
+      });
+    }
+    return (c.cardsByDeck.get(deckId) || []).slice();
   }
 
   function getStudyCards(deckId) {
-    return getCardsByDeck(deckId).filter((c) => !isCardKnown(c.id));
+    if (deckId === 'hard') return getCardsByDeck('hard');
+    const c = ensureCache();
+    if (!deckId || deckId === 'all' || deckId === 'fixes') {
+      return (c.studyCardsByDeck.get('__all__') || []).slice();
+    }
+    return (c.studyCardsByDeck.get(deckId) || []).slice();
   }
 
   function getDeckStats(deckId) {
     const cards = getCardsByDeck(deckId);
+    const knownSet = ensureCache().knownSet;
     let due = 0, fresh = 0, learning = 0, mastered = 0, known = 0, hard = 0;
     const now = Date.now();
     for (const c of cards) {
-      if (isCardKnown(c.id)) {
+      if (knownSet.has(c.id)) {
         known++;
         continue;
       }
@@ -542,6 +636,7 @@
       });
       added++;
     }
+    invalidateCache(true);
     save(true);
     return added;
   }
@@ -553,6 +648,7 @@
     } else {
       state.overrides[cardId] = { ...(state.overrides[cardId] || {}), ...patch };
     }
+    invalidateCache(true);
     save(true);
   }
 
@@ -567,10 +663,13 @@
       state.knownMeta[cardId] = { known: false, ts: Date.now() };
     }
     delete state.srs[cardId];
+    invalidateCache(true);
     save(true);
   }
 
   function resetCardSRS(cardId) {
+    if (!state.srsResetMeta || typeof state.srsResetMeta !== 'object') state.srsResetMeta = {};
+    state.srsResetMeta[cardId] = Date.now();
     delete state.srs[cardId];
     save(true);
   }
@@ -587,6 +686,9 @@
   }
 
   function deleteStory(id) {
+    if (!state.deletedStoryMeta || typeof state.deletedStoryMeta !== 'object') state.deletedStoryMeta = {};
+    state.deletedStoryMeta[id] = Date.now();
+    state.deletedStoryMeta = pruneTimestampMap(state.deletedStoryMeta, 100);
     state.stories = state.stories.filter((s) => s.id !== id);
     save(true);
   }
@@ -606,12 +708,13 @@
     return JSON.stringify({ app: 'LexiLab', exportedAt: new Date().toISOString(), data: safeState }, null, 2);
   }
 
-  function importJSON(rawStr) {
+  function importJSON(rawStr, opts = {}) {
     const parsed = JSON.parse(rawStr);
     const incoming = parsed.data || parsed;
     if (!incoming || typeof incoming !== 'object') throw new Error('Неверный формат JSON');
     state = normalizeState(incoming, state.gist);
-    save(false);
+    invalidateCache(true);
+    save(Boolean(opts.markDirty));
   }
 
   function mergeStates(localRaw, remoteRaw) {
@@ -619,20 +722,34 @@
     const remote = normalizeState(remoteRaw, state.gist);
     const remoteNewer = (remote.updatedAt || 0) > (local.updatedAt || 0);
 
-    // 1. SRS: pick higher lastRated (tie-break: reps, then interval)
+    // 1. SRS & Reset tombstones: pick higher lastRated (tie-break: reps, then interval), omit if reset tombstone is newer
+    const srsResetMeta = {};
+    const resetKeys = new Set([
+      ...Object.keys(local.srsResetMeta || {}),
+      ...Object.keys(remote.srsResetMeta || {})
+    ]);
+    for (const id of resetKeys) {
+      const ts = Math.max(Number(local.srsResetMeta?.[id]) || 0, Number(remote.srsResetMeta?.[id]) || 0);
+      if (ts > 0) srsResetMeta[id] = ts;
+    }
+
     const srs = {};
     const srsKeys = new Set([...Object.keys(local.srs), ...Object.keys(remote.srs)]);
     for (const id of srsKeys) {
       const a = local.srs[id];
       const b = remote.srs[id];
-      if (!a) srs[id] = { ...b };
-      else if (!b) srs[id] = { ...a };
+      let chosen = null;
+      if (!a) chosen = { ...b };
+      else if (!b) chosen = { ...a };
       else {
         const ta = Number(a.lastRated) || 0;
         const tb = Number(b.lastRated) || 0;
-        if (tb > ta) srs[id] = { ...b };
-        else if (ta > tb) srs[id] = { ...a };
-        else srs[id] = ((b.reps || 0) > (a.reps || 0) || ((b.reps || 0) === (a.reps || 0) && (b.interval || 0) > (a.interval || 0))) ? { ...b } : { ...a };
+        if (tb > ta) chosen = { ...b };
+        else if (ta > tb) chosen = { ...a };
+        else chosen = ((b.reps || 0) > (a.reps || 0) || ((b.reps || 0) === (a.reps || 0) && (b.interval || 0) > (a.interval || 0))) ? { ...b } : { ...a };
+      }
+      if (chosen && (srsResetMeta[id] || 0) <= (Number(chosen.lastRated) || 0)) {
+        srs[id] = chosen;
       }
     }
 
@@ -687,10 +804,19 @@
         : { ...(remote.overrides[id] || {}), ...(local.overrides[id] || {}) };
     }
 
-    // 6. Stories (union by id, newest first, max 60)
+    // 6. Stories & deleted tombstones (union by id, newest first, max 60)
+    const deletedStoryRaw = {};
+    for (const [id, ts] of Object.entries(local.deletedStoryMeta || {})) {
+      deletedStoryRaw[id] = Math.max(deletedStoryRaw[id] || 0, Number(ts) || 0);
+    }
+    for (const [id, ts] of Object.entries(remote.deletedStoryMeta || {})) {
+      deletedStoryRaw[id] = Math.max(deletedStoryRaw[id] || 0, Number(ts) || 0);
+    }
+    const deletedStoryMeta = pruneTimestampMap(deletedStoryRaw, 100);
+
     const storyMap = new Map();
     for (const st of [...local.stories, ...remote.stories]) {
-      if (st && st.id && !storyMap.has(st.id)) storyMap.set(st.id, st);
+      if (st && st.id && !deletedStoryMeta[st.id] && !storyMap.has(st.id)) storyMap.set(st.id, st);
     }
     const stories = [...storyMap.values()]
       .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')))
@@ -736,6 +862,7 @@
     return normalizeState({
       updatedAt: Math.max(local.updatedAt || 0, remote.updatedAt || 0),
       srs,
+      srsResetMeta,
       pathProgress,
       customCards,
       customDecks,
@@ -745,6 +872,7 @@
       knownIds,
       knownMeta,
       stories,
+      deletedStoryMeta,
       stats: {
         days,
         bestCombo: Math.max(Number(local.stats.bestCombo) || 0, Number(remote.stats.bestCombo) || 0),
@@ -759,6 +887,7 @@
   function contentSignature(st) {
     return JSON.stringify({
       srs: st.srs,
+      srsResetMeta: st.srsResetMeta,
       pathProgress: st.pathProgress,
       customCards: st.customCards,
       customDecks: st.customDecks,
@@ -766,6 +895,7 @@
       deletedIds: [...(st.deletedIds || [])].sort(),
       knownIds: [...(st.knownIds || [])].sort(),
       stories: st.stories,
+      deletedStoryMeta: st.deletedStoryMeta,
       stats: st.stats,
       dailyGoal: st.prefs && st.prefs.dailyGoal
     });
@@ -826,9 +956,35 @@
     throw new Error('Неверный формат кода или токена');
   }
 
+  async function fetchWithTimeout(url, opts = {}, timeoutMs = 15000) {
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    try {
+      return await fetch(url, ctrl ? { ...opts, signal: ctrl.signal } : opts);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function formatApiError(res) {
+    if (res.status === 401) return 'Неверный или истёкший GitHub-токен';
+    if (res.status === 403 || res.status === 429) return 'Нет доступа (нужно право gist) или превышен лимит GitHub API';
+    return `Ошибка GitHub API: ${res.status}`;
+  }
+
+  async function readGistFileContent(file, headers) {
+    if (!file) return '';
+    if (file.truncated && file.raw_url) {
+      const rawRes = await fetchWithTimeout(file.raw_url, { headers });
+      if (!rawRes.ok) throw new Error(formatApiError(rawRes));
+      return rawRes.text();
+    }
+    return file.content || '';
+  }
+
   async function findExistingLexilabGist(headers) {
-    const res = await fetch('https://api.github.com/gists?per_page=30', { headers });
-    if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+    const res = await fetchWithTimeout('https://api.github.com/gists?per_page=100', { headers });
+    if (!res.ok) throw new Error(formatApiError(res));
     const list = await res.json();
     if (!Array.isArray(list)) return null;
     return list.find((g) => g && g.files && g.files['lexilab-progress.json']) || null;
@@ -861,12 +1017,13 @@
           }
         }
         if (!gistId) throw new Error('На GitHub ещё нет сохранённого прогресса (Gist)');
-        const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
-        if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+        const res = await fetchWithTimeout(`https://api.github.com/gists/${gistId}`, { headers });
+        if (!res.ok) throw new Error(formatApiError(res));
         const data = await res.json();
         const file = data.files && data.files['lexilab-progress.json'];
-        if (!file || !file.content) throw new Error('В этом Gist нет файла lexilab-progress.json');
-        importJSON(file.content);
+        const fileText = await readGistFileContent(file, headers);
+        if (!fileText) throw new Error('В этом Gist нет файла lexilab-progress.json');
+        importJSON(fileText, { markDirty: false });
         state.gist.gistId = gistId;
         state.gist.lastSync = new Date().toISOString();
         save(false);
@@ -883,28 +1040,30 @@
           }
         }
         if (gistId) {
-          const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+          const res = await fetchWithTimeout(`https://api.github.com/gists/${gistId}`, { headers });
           if (res.status === 404) {
             gistId = '';
             state.gist.gistId = '';
           } else {
-            if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+            if (!res.ok) throw new Error(formatApiError(res));
             const data = await res.json();
             const file = data.files && data.files['lexilab-progress.json'];
-            if (file && file.content) {
-              const parsedRemote = JSON.parse(file.content);
+            const fileText = await readGistFileContent(file, headers);
+            if (fileText) {
+              const parsedRemote = JSON.parse(fileText);
               const remoteObj = normalizeState(parsedRemote.data || parsedRemote, state.gist);
               const merged = mergeStates(state, remoteObj);
               const localChanged = contentSignature(merged) !== contentSignature(state);
               const remoteChanged = contentSignature(merged) !== contentSignature(remoteObj);
               state = merged;
+              invalidateCache(true);
               if (remoteChanged) {
-                const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+                const patchRes = await fetchWithTimeout(`https://api.github.com/gists/${gistId}`, {
                   method: 'PATCH',
                   headers,
                   body: JSON.stringify({ files: { 'lexilab-progress.json': { content: exportJSON() } } })
                 });
-                if (!patchRes.ok) throw new Error(`Ошибка GitHub API: ${patchRes.status}`);
+                if (!patchRes.ok) throw new Error(formatApiError(patchRes));
               }
               state.gist.gistId = gistId;
               state.gist.lastSync = new Date().toISOString();
@@ -928,8 +1087,8 @@
         ? `https://api.github.com/gists/${gistId}`
         : 'https://api.github.com/gists';
       const method = gistId ? 'PATCH' : 'POST';
-      const res = await fetch(url, { method, headers, body });
-      if (!res.ok) throw new Error(`Ошибка GitHub API: ${res.status}`);
+      const res = await fetchWithTimeout(url, { method, headers, body });
+      if (!res.ok) throw new Error(formatApiError(res));
       const data = await res.json();
       state.gist.gistId = data.id;
       state.gist.lastSync = new Date().toISOString();
@@ -937,7 +1096,11 @@
       setSyncStatus('ok', '');
       return { action: direction, gistId: data.id };
     } catch (err) {
-      setSyncStatus(navigator.onLine === false ? 'offline' : 'error', err.message || 'Ошибка синка');
+      const msg = (err && err.name === 'AbortError')
+        ? 'Превышено время ожидания ответа GitHub'
+        : (err && err.message) || 'Ошибка синка';
+      setSyncStatus(navigator.onLine === false ? 'offline' : 'error', msg);
+      if (err && err.name === 'AbortError') throw new Error(msg);
       throw err;
     }
   }
@@ -979,11 +1142,26 @@
     save(false);
   }
 
+  // Cross-tab synchronization
+  window.addEventListener('storage', (e) => {
+    if (e.key !== STORAGE_KEY || !e.newValue) return;
+    try {
+      const parsed = JSON.parse(e.newValue);
+      state = normalizeState(parsed);
+      invalidateCache(true);
+      stateVersion += 1;
+      notifyListeners();
+    } catch (_) {}
+  });
+
   window.Store = {
     getState: () => state,
+    getStructureVersion: () => structureVersion,
+    getStateVersion: () => stateVersion,
     subscribe: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
     getAllDecks,
     getAllCards,
+    getCardById,
     getCardsByDeck,
     getStudyCards,
     getDeckStats,

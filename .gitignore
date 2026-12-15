@@ -1,0 +1,6 @@
+android/
+LexiLab.apk
+app.keystore
+__pycache__/
+*.pyc
+.DS_Store
