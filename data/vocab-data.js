@@ -44,7 +44,7 @@ window.VOCAB_BASE = {
       "title": "Личная копилка",
       "short": "Копилка",
       "source": "English.docx",
-      "desc": "Выписанные слова с уроков, грамматические контрасты и разбор опечаток",
+      "desc": "Выписанные слова с уроков и грамматические контрасты",
       "accent": "#0E7490",
       "icon": "bookmark"
     },
@@ -2737,8 +2737,7 @@ window.VOCAB_BASE = {
       "pos": "adv",
       "example": "The team isolated a hitherto unknown crystalline phase under high pressure.",
       "cloze": "hitherto",
-      "fix": true,
-      "note": "В English.docx было без перевода. Книжное наречие уровня C2, часто перед причастием: hitherto unknown / unseen."
+      "note": "Книжное наречие уровня C2, часто перед причастием: hitherto unknown / unseen."
     },
     {
       "id": "eng-05",
@@ -2749,9 +2748,7 @@ window.VOCAB_BASE = {
       "ru": "безжизненный, вялый",
       "pos": "adj",
       "example": "Its power enabled early Earth to transform from a lifeless rock into a thriving biosphere.",
-      "cloze": "lifeless",
-      "fix": true,
-      "note": "В English.docx было без перевода."
+      "cloze": "lifeless"
     },
     {
       "id": "eng-06",
@@ -2786,8 +2783,7 @@ window.VOCAB_BASE = {
       "pos": "verb",
       "example": "A clean explanation for the anomalous selectivity continued to elude the researchers.",
       "cloze": "elude",
-      "fix": true,
-      "note": "Поправка: в заметке было «исключать» (это exclude). Elude = ускользать, не даваться; прилагательное elusive = неуловимый."
+      "note": "Не путать с exclude (исключать). Elude = ускользать, не даваться; прилагательное elusive = неуловимый."
     },
     {
       "id": "eng-09",
@@ -2810,8 +2806,7 @@ window.VOCAB_BASE = {
       "pos": "noun",
       "example": "A single logical flaw in the initial assumption invalidated the entire derivation.",
       "cloze": "flaw",
-      "fix": true,
-      "note": "Поправка: в заметке было «Flow» (поток). Изъян пишется flaw."
+      "note": "Не путать с flow (поток). Изъян пишется flaw."
     },
     {
       "id": "eng-11",
@@ -2880,8 +2875,7 @@ window.VOCAB_BASE = {
       "pos": "verb",
       "example": "With a bit of planning, I can cope with both teaching duties and writing the manuscript.",
       "cloze": "cope",
-      "fix": true,
-      "note": "Поправка: в заметке было «Can coup». Coup /kuː/ — госпереворот; справляться — cope (with)."
+      "note": "Не путать с coup /kuː/ (госпереворот). Справляться — cope (with)."
     },
     {
       "id": "eng-16",
@@ -2904,7 +2898,7 @@ window.VOCAB_BASE = {
       "pos": "noun",
       "example": "After the blizzard, the car was half-buried in a massive snowdrift.",
       "cloze": "snowdrift",
-      "note": "В заметке было snow pile (куча снега) — понятно, но для сугроба идиоматичнее snowdrift."
+      "note": "Для сугроба идиоматичнее snowdrift (а не snow pile — куча снега)."
     },
     {
       "id": "eng-18",
@@ -2928,8 +2922,7 @@ window.VOCAB_BASE = {
       "pos": "phrase",
       "example": "He has always been passionately fond of classical detective stories.",
       "cloze": "passionately fond of",
-      "fix": true,
-      "note": "Поправка: в заметке было «Passionate fond of» — перед прилагательным fond нужно наречие passionately."
+      "note": "Перед прилагательным fond используется наречие passionately."
     },
     {
       "id": "eng-20",
@@ -2997,8 +2990,7 @@ window.VOCAB_BASE = {
       "pos": "phrase",
       "example": "After such a brilliant trailer, I was left with a slight sense of disappointment.",
       "cloze": "sense of disappointment",
-      "fix": true,
-      "note": "Поправка: в заметке «left with little of disappointment» — по-английски little = «почти нет», а «немного разочарован» будет a bit of / a slight sense of disappointment."
+      "note": "Little = «почти нет», а «немного разочарован» — a bit of / a slight sense of disappointment."
     },
     {
       "id": "eng-26",
@@ -3032,8 +3024,7 @@ window.VOCAB_BASE = {
       "pos": "adj",
       "example": "Could we crack open a window? It is getting terribly stuffy in this seminar room.",
       "cloze": "stuffy",
-      "fix": true,
-      "note": "Поправка: в заметке было «Staffy» (это порода собак). Душный пишется stuffy."
+      "note": "Душный пишется stuffy (staffy — порода собак)."
     },
     {
       "id": "eng-29",
@@ -3045,8 +3036,7 @@ window.VOCAB_BASE = {
       "pos": "phrase",
       "example": "I bumped into an old university classmate on the metro the other day.",
       "cloze": "the other day",
-      "fix": true,
-      "note": "Поправка: в заметке было «The other days» — всегда в единственном числе: the other day."
+      "note": "Всегда в единственном числе: the other day."
     },
     {
       "id": "eng-30",
@@ -3082,8 +3072,7 @@ window.VOCAB_BASE = {
       "pos": "grammar",
       "example": "I have two lenses in my bag — you can borrow either of them for the trip.",
       "cloze": "either of them",
-      "fix": true,
-      "note": "Уточнение: в заметке было «обоих из них». Either = один из двоих (любой из двух), а «оба» — это both."
+      "note": "Either = один из двоих (любой из двух), а «оба» — both."
     },
     {
       "id": "eng-33",
@@ -3131,8 +3120,7 @@ window.VOCAB_BASE = {
       "pos": "phrase",
       "example": "He muttered something about a delayed flight, or something of the kind.",
       "cloze": "something of the kind",
-      "fix": true,
-      "note": "В English.docx было без перевода. Синоним: something of the sort."
+      "note": "Синоним: something of the sort."
     },
     {
       "id": "lab-01a",
@@ -5824,7 +5812,7 @@ window.VOCAB_BASE = {
         "explain": "Сравниваем барьер с барьером (ед. ч.), поэтому обязательно than that for (без that получается, будто сравниваем барьер с самим путём)."
       },
       {
-        "tag": "Копилка · поправка",
+        "tag": "Копилка · ловушки",
         "prompt": "A small logical ___ in the mechanism made the reviewers reject the paper.",
         "options": [
           "flaw",
@@ -5833,10 +5821,10 @@ window.VOCAB_BASE = {
           "floor"
         ],
         "answer": "flaw",
-        "explain": "flaw = изъян, недостаток; flow = поток (в English.docx была опечатка)."
+        "explain": "flaw = изъян, недостаток; flow = поток."
       },
       {
-        "tag": "Копилка · поправка",
+        "tag": "Копилка · ловушки",
         "prompt": "Even with a tight deadline, I am sure I can ___ with all the revisions.",
         "options": [
           "cope",
@@ -5848,7 +5836,7 @@ window.VOCAB_BASE = {
         "explain": "cope (with) = справляться; coup /kuː/ = государственный переворот."
       },
       {
-        "tag": "Копилка · поправка",
+        "tag": "Копилка · ловушки",
         "prompt": "The exact reason for this chiral amplification continues to ___ researchers.",
         "options": [
           "elude",
@@ -5860,7 +5848,7 @@ window.VOCAB_BASE = {
         "explain": "elude = ускользать, не поддаваться пониманию; exclude = исключать."
       },
       {
-        "tag": "Копилка · поправка",
+        "tag": "Копилка · ловушки",
         "prompt": "Let's open the balcony door — it's getting unbearably ___ in here.",
         "options": [
           "stuffy",

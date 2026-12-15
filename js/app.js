@@ -5,12 +5,10 @@
   let currentView = 'home';
   const dictFilter = { q: '', deck: 'all', status: 'all' };
   let pendingImport = null;
-  let pendingApkDeepLink = '';
-  let qrScannerCleanup = null;
   let pendingLessonOpts = null;
   let drawerContinueFn = null;
 
-  const TRAINING_VIEWS = new Set(['lesson', 'wordbank', 'match', 'sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
+  const TRAINING_VIEWS = new Set(['lesson', 'match', 'sprint', 'flashcards', 'cloze', 'nuances', 'audio', 'speak']);
 
   const homeWarmup = {
     card: null,
@@ -163,14 +161,47 @@
     if (topBtn) topBtn.setAttribute('aria-expanded', 'false');
   }
 
+  function openTopSettingsPopover({ focusSync = false } = {}) {
+    const topPop = document.getElementById('topSettingsPopover');
+    const topBtn = document.getElementById('topSettingsBtn');
+    if (!topPop || !topBtn) return;
+    closeSettingsPopover();
+    renderTopSettingsPopover();
+    topPop.classList.remove('hidden');
+    topBtn.setAttribute('aria-expanded', 'true');
+    if (focusSync) {
+      setTimeout(() => topPop.querySelector('#topSyncCodeInput')?.focus(), 20);
+    }
+  }
+
   function renderTopSettingsPopover() {
     const pop = document.getElementById('topSettingsPopover');
     if (!pop) return;
-    const prefs = Store.getState().prefs;
+    const state = Store.getState();
+    const prefs = state.prefs;
+    const gist = state.gist || {};
+    const syncStatus = Store.getSyncStatus ? Store.getSyncStatus() : { state: 'idle', error: '' };
+    const isConnected = Boolean(gist.token);
     const theme = prefs.theme === 'dark' ? 'dark' : 'light';
     const accent = prefs.accent === 'en-US' ? 'en-US' : 'en-GB';
     const rate = Number(prefs.rate) || 1.0;
     const dailyGoal = Number(prefs.dailyGoal) || 20;
+    const tokenHelpUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=LexiLab+Sync';
+
+    let syncBadgeCls = '';
+    let syncBadgeText = 'Не подключено';
+    if (isConnected) {
+      if (syncStatus.state === 'syncing') {
+        syncBadgeCls = 'primary';
+        syncBadgeText = 'Синхр...';
+      } else if (syncStatus.state === 'error' || syncStatus.state === 'offline') {
+        syncBadgeCls = 'amber';
+        syncBadgeText = 'Ошибка';
+      } else {
+        syncBadgeCls = 'success';
+        syncBadgeText = 'Подключено';
+      }
+    }
 
     pop.innerHTML = `
       <div class="pop-row">
@@ -211,6 +242,42 @@
         <span>Автопереход в спринте</span>
         <input type="checkbox" id="topAutoNextToggle" ${prefs.sprintAutoNext !== false ? 'checked' : ''} />
       </label>
+
+      <div class="pop-divider"></div>
+
+      <div class="pop-row">
+        <div class="pop-sync-head">
+          <span class="pop-label">Синхронизация (Gist)</span>
+          <span class="badge ${syncBadgeCls}">${syncBadgeText}</span>
+        </div>
+        ${isConnected ? `
+          ${gist.lastSync ? `<div class="pop-sync-meta">Обновлено: ${new Date(gist.lastSync).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</div>` : ''}
+          <div class="pop-sync-actions">
+            <button type="button" class="btn primary sm" id="topGistSyncBtn">Синхронизировать</button>
+            <button type="button" class="btn danger sm" id="topGistDisconnectBtn">Отключить</button>
+          </div>
+          <label class="pop-switch">
+            <span>Автосинхронизация</span>
+            <input type="checkbox" id="topAutoSyncToggle" ${gist.autoSync !== false ? 'checked' : ''} />
+          </label>
+          <details class="pop-sync-details">
+            <summary>Push / Pull и Gist ID</summary>
+            <div class="pop-sync-advanced">
+              <input class="pop-sync-input" type="text" id="topGistIdInput" value="${esc(gist.gistId || '')}" placeholder="Gist ID (авто)" autocomplete="off" />
+              <div class="pop-sync-actions">
+                <button type="button" class="btn subtle sm" id="topGistPushBtn">Push</button>
+                <button type="button" class="btn subtle sm" id="topGistPullBtn">Pull</button>
+              </div>
+            </div>
+          </details>
+        ` : `
+          <div class="pop-sync-connect">
+            <input class="pop-sync-input" type="password" id="topSyncCodeInput" placeholder="Токен ghp_... или код LL1:..." autocomplete="off" />
+            <button type="button" class="btn primary sm" id="topSyncConnectBtn">Подключить</button>
+          </div>
+          <a class="pop-sync-link" href="${tokenHelpUrl}" target="_blank" rel="noopener">Создать GitHub-токен (gist) ↗</a>
+        `}
+      </div>
     `;
 
     pop.querySelectorAll('#topThemeSeg .seg-btn').forEach((b) => {
@@ -254,6 +321,69 @@
     });
     pop.querySelector('#topAutoNextToggle')?.addEventListener('change', (e) => {
       Store.setPref('sprintAutoNext', e.target.checked);
+    });
+
+    // Sync controls inside Settings popover
+    pop.querySelector('#topSyncConnectBtn')?.addEventListener('click', async () => {
+      const raw = pop.querySelector('#topSyncCodeInput')?.value || '';
+      try {
+        await handlePairingCode(raw);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    pop.querySelector('#topSyncCodeInput')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        pop.querySelector('#topSyncConnectBtn')?.click();
+      }
+    });
+    pop.querySelector('#topGistSyncBtn')?.addEventListener('click', async () => {
+      try {
+        toast('Синхронизирую...');
+        await Store.syncGist('sync');
+        applyThemeAndAccent();
+        renderCurrentView(false);
+        renderTopSettingsPopover();
+        toast('Синхронизация завершена!');
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    pop.querySelector('#topGistDisconnectBtn')?.addEventListener('click', () => {
+      Store.disconnectGist();
+      toast('Синхронизация отключена');
+      renderTopSettingsPopover();
+    });
+    pop.querySelector('#topAutoSyncToggle')?.addEventListener('change', (e) => {
+      Store.setGistConfig({ autoSync: e.target.checked });
+      if (e.target.checked) Store.scheduleAutoSync();
+      toast(e.target.checked ? 'Автосинхронизация включена' : 'Автосинхронизация выключена');
+    });
+    pop.querySelector('#topGistIdInput')?.addEventListener('change', (e) => {
+      Store.setGistConfig({ gistId: e.target.value.trim() });
+    });
+    pop.querySelector('#topGistPushBtn')?.addEventListener('click', async () => {
+      try {
+        toast('Отправляю в GitHub Gist...');
+        const res = await Store.syncGist('push');
+        renderTopSettingsPopover();
+        toast(`Облако обновлено! Gist ID: ${res.gistId}`);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    pop.querySelector('#topGistPullBtn')?.addEventListener('click', async () => {
+      try {
+        toast('Загружаю из GitHub Gist...');
+        await Store.syncGist('pull');
+        applyThemeAndAccent();
+        renderCurrentView(false);
+        renderTopSettingsPopover();
+        toast('Прогресс загружен из облака!');
+      } catch (err) {
+        toast(err.message);
+      }
     });
   }
 
@@ -406,12 +536,10 @@
         const sel = Store.getState().prefs.selectedDeck || 'all';
         const decks = Store.getAllDecks();
         const hardCount = Store.getStudyCards('hard').length;
-        const fixCount = Store.getStudyCards('fixes').length;
         const opts = [
           { id: 'all', label: `Колоды (${Store.getStudyCards('all').length})` },
           ...decks.map((d) => ({ id: d.id, label: `${d.short} (${Store.getStudyCards(d.id).length})` })),
-          ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : []),
-          ...(fixCount > 0 ? [{ id: 'fixes', label: `Поправки (${fixCount})` }] : [])
+          ...(hardCount > 0 ? [{ id: 'hard', label: `Сложные (${hardCount})` }] : [])
         ];
         selEl.innerHTML = opts.map((o) => `<option value="${esc(o.id)}" ${o.id === sel ? 'selected' : ''}>${esc(o.label)}</option>`).join('');
       }
@@ -444,8 +572,7 @@
     if (view === 'lesson') {
       pendingLessonOpts = {
         mode: opts.mode || 'standard',
-        nodeId: opts.nodeId || null,
-        deckId: opts.deck || null
+        deckId: opts.deck || 'all'
       };
     }
     currentView = view;
@@ -471,8 +598,7 @@
     else if (currentView === 'lesson') {
       if (forceReset || !LessonEngine.getState().active) LessonEngine.startLesson(root, pendingLessonOpts || {});
       else LessonEngine.renderLesson(root);
-    } else if (currentView === 'wordbank') LessonEngine.renderWordBankMode(root, deckId, forceReset);
-    else if (currentView === 'match') LessonEngine.renderMatchMadness(root, deckId, forceReset);
+    } else if (currentView === 'match') LessonEngine.renderMatchMadness(root, deckId, forceReset);
     else if (currentView === 'sprint') Modes.renderSprint(root, deckId, forceReset);
     else if (currentView === 'flashcards') Modes.renderFlashcards(root, deckId, forceReset);
     else if (currentView === 'cloze') Modes.renderCloze(root, deckId, forceReset);
@@ -484,7 +610,7 @@
   }
 
   // =========================================================================
-  // HOME WARM-UP HELPER (Freerice-style 1-question widget)
+  // HOME WARM-UP HELPER (1-question widget)
   // =========================================================================
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
 
@@ -668,9 +794,8 @@
   // =========================================================================
   function getTrainerItems() {
     return [
-      { id: 'wordbank', title: 'Конструктор фраз', desc: 'Собери фразу на слух или по смыслу из плиток', bg: 'rgba(22, 163, 74, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="7" height="5" rx="1.5"/><rect x="12" y="5" width="9" height="5" rx="1.5"/><rect x="3" y="13" width="11" height="5" rx="1.5"/><rect x="16" y="13" width="5" height="5" rx="1.5"/></svg>' },
-      { id: 'match', title: 'Безумие пар', desc: 'Блиц 60 сек: 5 пар на экране, подсыпание и комбо ×4', bg: 'rgba(245, 158, 11, 0.14)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="6" rx="1.5"/><rect x="3" y="13" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="13" width="7.5" height="6" rx="1.5"/></svg>' },
-      { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта, комбо-серия и автопереход в стиле Freerice', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+      { id: 'match', title: 'Безумие пар', desc: 'Блиц 60 сек: пары на весь экран, подсыпание и комбо ×4', bg: 'rgba(245, 158, 11, 0.14)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="5" width="7.5" height="6" rx="1.5"/><rect x="3" y="13" width="7.5" height="6" rx="1.5"/><rect x="13.5" y="13" width="7.5" height="6" rx="1.5"/></svg>' },
+      { id: 'sprint', title: 'Быстрый спринт', desc: '4 варианта ответа, комбо-серия и автопереход', bg: 'rgba(66, 85, 255, 0.12)', color: '#4255FF', svg: '<svg viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
       { id: 'flashcards', title: 'Карточки SRS', desc: '3D-переворот, SM-2 интервалы, ввод и озвучка', bg: 'rgba(16, 185, 129, 0.13)', color: '#15803D', svg: '<svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 10h10M7 14h6"/></svg>' },
       { id: 'cloze', title: 'Пропуски в контексте', desc: 'Use of English: подстановка слов в живые фразы', bg: 'rgba(217, 119, 6, 0.13)', color: '#D97706', svg: '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h6m6 0h4M4 17h12"/></svg>' },
       { id: 'nuances', title: 'Оттенки C2', desc: 'Синонимы, идиомы про книги, -ed/-ing, шкала эмоций', bg: 'rgba(124, 58, 237, 0.13)', color: '#7C3AED', svg: '<svg viewBox="0 0 24 24"><path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z"/></svg>' },
@@ -683,18 +808,11 @@
     const overall = Store.getDeckStats('all');
     const streak = Store.getStreak();
     const todayXp = Store.getTodayXp();
-    const fixCount = Store.getCardsByDeck('fixes').length;
-    const mistakeCards = Store.getMistakeCards('all');
-    const pathData = LessonEngine.buildLearningPath();
-    const rec = pathData.recommendedNode;
+    const decks = Store.getAllDecks();
     const goal = Store.getDailyGoalProgress();
     const circ = 2 * Math.PI * 30;
     const dashOffset = (circ * (1 - goal.pct / 100)).toFixed(1);
     const modes = getTrainerItems();
-
-    const recLabel = rec
-      ? (rec.isCracked ? `🔧 Ремонт · ${rec.sectionName}` : `3–5 мин · ${rec.sectionName}`)
-      : '3–5 мин · 5–6 слов';
 
     root.innerHTML = `
       <section class="home-hero">
@@ -730,38 +848,20 @@
 
         <div class="hero-cta-col">
           <button class="btn primary lg hero-lesson-btn" id="heroStartLesson">
-            <span>▶ ${rec && rec.isCracked ? 'Починить узел' : 'Начать урок'}</span>
-            <small>${esc(recLabel)}</small>
+            <span>▶ Начать урок</span>
+            <small>3–5 мин · 5–6 слов</small>
           </button>
           <div class="hero-sub-ctas">
             <button class="btn sm tinted" id="heroStartMatch">⚡ Безумие пар</button>
             <button class="btn sm subtle" id="heroStartSRS">Карточки SRS</button>
           </div>
-          ${fixCount > 0 ? `<button class="btn sm subtle" id="heroFixes">Поправки из заметок (${fixCount})</button>` : ''}
         </div>
       </section>
 
-      ${mistakeCards.length > 0 ? `
-        <section class="mistakes-banner">
-          <div class="mistakes-banner-copy">
-            <div class="mistakes-eyebrow">🩹 Работа над ошибками</div>
-            <strong>Есть слова, где были промахи (${mistakeCards.length})</strong>
-            <div class="mistakes-preview-chips">
-              ${mistakeCards.slice(0, 4).map((c) => `<span class="badge danger">${esc(c.en)}</span>`).join('')}
-              ${mistakeCards.length > 4 ? `<span class="badge">+${mistakeCards.length - 4}</span>` : ''}
-            </div>
-          </div>
-          <button class="btn danger sm mistakes-cta" id="heroFixMistakes">Исправить ${mistakeCards.length} ${mistakeCards.length === 1 ? 'ошибку' : (mistakeCards.length < 5 ? 'ошибки' : 'ошибок')}</button>
-        </section>
-      ` : ''}
+      <section class="warmup-card" id="warmupCard"></section>
 
       <div class="section-head">
-        <p class="section-label">Путь обучения · ${pathData.units.length} юнитов · ${pathData.allNodes.length} уроков (${pathData.completedCount} пройдено${pathData.goldCount ? `, 🏆 ${pathData.goldCount}` : ''})</p>
-      </div>
-      <section id="learningPathRoot"></section>
-
-      <div class="section-head">
-        <p class="section-label">Быстрые тренажёры</p>
+        <p class="section-label">Режимы тренировки</p>
       </div>
       <section class="mode-pills-grid">
         ${modes.map((m) => `
@@ -776,12 +876,42 @@
       </section>
 
       <div class="section-head">
-        <p class="section-label">Быстрая разминка</p>
+        <p class="section-label">Учебные колоды (${decks.length})</p>
       </div>
-      <section class="warmup-card" id="warmupCard"></section>
+      <section class="decks-grid">
+        ${decks.map((d) => {
+          const st = Store.getDeckStats(d.id);
+          const acc = d.accent || '#4255FF';
+          return `
+            <div class="deck-card">
+              <div class="deck-card-top">
+                <div class="deck-icon-box" style="background:${hexToRgba(acc, 0.12)}; color:${esc(acc)};">
+                  ${getDeckIconSvg(d.icon)}
+                </div>
+                <div class="deck-title-wrap">
+                  <h3>${esc(d.title)}</h3>
+                  <small>${esc(d.source || 'Пользовательская колода')}</small>
+                </div>
+                <span class="badge ${st.due > 0 ? 'amber' : ''}">${st.due > 0 ? `${st.due} к повт.` : `${st.total}`}</span>
+              </div>
+              <p class="deck-desc">${esc(d.desc || '')}</p>
+              <div class="progress-bar"><div class="progress-fill" style="width:${st.pct}%; background:${esc(acc)}"></div></div>
+              <div class="deck-meta">
+                <span>Освоено ${st.pct}% (${st.completed}/${st.total})</span>
+                <span>Новых: ${st.fresh}</span>
+              </div>
+              <div class="deck-actions">
+                <button class="btn sm primary" data-deckstart="${esc(d.id)}" data-mode="lesson">Урок</button>
+                <button class="btn sm tinted" data-deckstart="${esc(d.id)}" data-mode="flashcards">Карточки</button>
+                <button class="btn sm subtle" data-deckstart="${esc(d.id)}" data-mode="match">Пары</button>
+                <button class="btn sm subtle" data-deckstart="${esc(d.id)}" data-mode="sprint">Спринт</button>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </section>
     `;
 
-    LessonEngine.renderLearningPath(root.querySelector('#learningPathRoot'), pathData);
     renderWarmupInner(root.querySelector('#warmupCard'));
 
     root.querySelector('#homeGoalBtn')?.addEventListener('click', () => {
@@ -794,22 +924,15 @@
     });
 
     root.querySelector('#heroStartLesson')?.addEventListener('click', () => {
-      navigate('lesson', {
-        mode: rec && rec.isCracked ? 'repair' : 'standard',
-        nodeId: rec ? rec.nodeId : null
-      });
+      navigate('lesson', { mode: 'standard', deck: 'all' });
     });
     root.querySelector('#heroStartMatch')?.addEventListener('click', () => navigate('match', { deck: 'all' }));
     root.querySelector('#heroStartSRS')?.addEventListener('click', () => navigate('flashcards', { deck: 'all' }));
-    root.querySelector('#heroFixMistakes')?.addEventListener('click', () => navigate('lesson', { mode: 'mistakes' }));
-    root.querySelector('#heroFixes')?.addEventListener('click', () => {
-      dictFilter.deck = 'all';
-      dictFilter.status = 'fixes';
-      dictFilter.q = '';
-      navigate('dictionary');
-    });
     root.querySelectorAll('[data-go]').forEach((b) => {
       b.addEventListener('click', () => navigate(b.dataset.go));
+    });
+    root.querySelectorAll('[data-deckstart]').forEach((b) => {
+      b.addEventListener('click', () => navigate(b.dataset.mode, { deck: b.dataset.deckstart }));
     });
   }
 
@@ -819,14 +942,12 @@
   function renderModesHub(root) {
     const items = getTrainerItems();
     const mistakesCount = Store.getMistakeCards('all').length;
-    const pathData = LessonEngine.buildLearningPath();
-    const rec = pathData.recommendedNode;
 
     root.innerHTML = `
       <div class="page-head">
         <div>
           <h1>Выбор режима</h1>
-          <p>Смешанный урок по пути, работа над ошибками и 8 отдельных тренажёров</p>
+          <p>Смешанный урок, работа над ошибками и 7 отдельных тренажёров</p>
         </div>
       </div>
 
@@ -835,7 +956,7 @@
           <div class="hub-feature-ico">🎯</div>
           <div>
             <strong>Смешанный урок (3–5 мин)</strong>
-            <span>${rec ? esc(rec.sectionName) : '5–6 слов'}: узнавание → пары → конструктор фраз → ввод → исправление ошибок</span>
+            <span>5–6 слов: узнавание → пары → на слух → ввод</span>
           </div>
         </button>
         <button class="hub-feature-card ${mistakesCount > 0 ? 'danger' : ''}" id="hubMistakesBtn" ${mistakesCount === 0 ? 'disabled' : ''}>
@@ -860,10 +981,7 @@
       </div>
     `;
     root.querySelector('#hubLessonBtn')?.addEventListener('click', () => {
-      navigate('lesson', {
-        mode: rec && rec.isCracked ? 'repair' : 'standard',
-        nodeId: rec ? rec.nodeId : null
-      });
+      navigate('lesson', { mode: 'standard', deck: 'all' });
     });
     root.querySelector('#hubMistakesBtn')?.addEventListener('click', () => {
       if (mistakesCount > 0) navigate('lesson', { mode: 'mistakes' });
@@ -871,13 +989,6 @@
     root.querySelectorAll('[data-go]').forEach((b) => {
       b.addEventListener('click', () => navigate(b.dataset.go));
     });
-  }
-
-  function openSectionInDictionary(deckId, sectionName) {
-    dictFilter.deck = deckId || 'all';
-    dictFilter.status = 'all';
-    dictFilter.q = sectionName || '';
-    navigate('dictionary');
   }
 
   // =========================================================================
@@ -891,7 +1002,6 @@
       items: all.filter((c) => {
         if (dictFilter.deck !== 'all' && c.deck !== dictFilter.deck) return false;
         const st = Store.getCardStatus(c.id);
-        if (dictFilter.status === 'fixes' && !c.fix) return false;
         if (['new', 'learning', 'hard', 'mastered', 'known'].includes(dictFilter.status) && st !== dictFilter.status) return false;
         if (q) {
           const hay = `${c.en} ${c.ru} ${c.section || ''} ${c.note || ''}`.toLowerCase();
@@ -926,7 +1036,6 @@
               <strong>${esc(c.en)}</strong>
               ${c.ipa ? `<span class="dict-ipa">${esc(c.ipa)}</span>` : ''}
               <span class="badge ${statusCls[st]}">${statusName[st]}</span>
-              ${c.fix ? '<span class="badge amber">Поправка</span>' : ''}
             </div>
             <div class="dict-ru">${esc(c.ru)}</div>
             ${c.example ? `<div class="dict-ex">${esc(c.example)}</div>` : ''}
@@ -969,6 +1078,7 @@
   }
 
   function renderDictionary(root) {
+    if (dictFilter.status === 'fixes') dictFilter.status = 'all';
     const decks = Store.getAllDecks();
     const statuses = [
       { id: 'all', label: 'Все' },
@@ -976,8 +1086,7 @@
       { id: 'new', label: 'Новые' },
       { id: 'hard', label: 'Сложные' },
       { id: 'mastered', label: 'Выучено' },
-      { id: 'known', label: 'Знакомые' },
-      { id: 'fixes', label: 'Поправки' }
+      { id: 'known', label: 'Знакомые' }
     ];
 
     root.innerHTML = `
@@ -1136,30 +1245,22 @@
     });
   }
 
-  function stopQrScanner() {
-    if (qrScannerCleanup) {
-      try { qrScannerCleanup(); } catch (_) {}
-      qrScannerCleanup = null;
-    }
-  }
-
   function closeModal() {
-    stopQrScanner();
     document.getElementById('modalBackdrop')?.classList.add('hidden');
   }
 
-  async function handlePairingCode(raw, { fromUrl = false } = {}) {
+  async function handlePairingCode(raw) {
     const { token, gistId } = Store.decodePairingCode(raw);
     Store.setGistConfig({ token, gistId, autoSync: true });
-    if (fromUrl && /android/i.test(navigator.userAgent) && !window.LexiLabApp) {
-      pendingApkDeepLink = `lexilab://pair#${Store.encodePairingCode(token, gistId)}`;
-    }
     toast('Подключаю синхронизацию...');
     await Store.syncGist('sync');
     applyThemeAndAccent();
     updateSyncIndicator();
-    if (pendingApkDeepLink) navigate('sync');
-    else renderCurrentView(false);
+    renderCurrentView(false);
+    const topPop = document.getElementById('topSettingsPopover');
+    if (topPop && !topPop.classList.contains('hidden')) {
+      renderTopSettingsPopover();
+    }
     toast('Синхронизация подключена!');
   }
 
@@ -1182,197 +1283,18 @@
     return false;
   }
 
-  async function openQrScannerModal() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      toast('Камера недоступна — вставь код LL1:... вручную');
-      return;
-    }
-    if (typeof window.BarcodeDetector !== 'function') {
-      toast('Встроенный сканер не поддерживается — отсканируй камерой телефона или вставь код LL1:...');
-      return;
-    }
-
-    stopQrScanner();
-    const backdrop = document.getElementById('modalBackdrop');
-    const title = document.getElementById('modalTitle');
-    const body = document.getElementById('modalBody');
-    title.textContent = 'Сканировать QR-код';
-    body.innerHTML = `
-      <div class="qr-scanner-box">
-        <video class="qr-video" id="qrVideo" autoplay playsinline muted></video>
-        <div class="qr-reticle"></div>
-      </div>
-      <p id="qrScanHint" style="margin:12px 0 0; font-size:13px; color:var(--text-muted); text-align:center;">
-        Наведи камеру на QR-код с экрана компьютера или другого устройства
-      </p>
-    `;
-    backdrop.classList.remove('hidden');
-
-    let stream = null;
-    let timer = null;
-    let stopped = false;
-
-    qrScannerCleanup = () => {
-      stopped = true;
-      if (timer) { clearInterval(timer); timer = null; }
-      if (stream) {
-        stream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
-        stream = null;
-      }
-    };
-
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      if (stopped) {
-        stream.getTracks().forEach((t) => t.stop());
-        return;
-      }
-      const video = body.querySelector('#qrVideo');
-      if (!video) return;
-      video.srcObject = stream;
-      await video.play().catch(() => {});
-
-      const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-      let busy = false;
-      timer = setInterval(async () => {
-        if (stopped || busy || video.readyState < 2) return;
-        busy = true;
-        try {
-          const codes = await detector.detect(video);
-          for (const item of codes || []) {
-            const val = (item.rawValue || '').trim();
-            if (!val) continue;
-            try {
-              Store.decodePairingCode(val);
-              closeModal();
-              await handlePairingCode(val);
-              return;
-            } catch (_) {
-              const hint = body.querySelector('#qrScanHint');
-              if (hint) hint.textContent = 'Это не QR-код LexiLab — наведи на код из вкладки «Импорт»';
-            }
-          }
-        } catch (_) {
-        } finally {
-          busy = false;
-        }
-      }, 220);
-    } catch (err) {
-      closeModal();
-      toast(`Нет доступа к камере: ${err.message || 'разреши камеру в настройках'}`);
-    }
-  }
-
   // =========================================================================
-  // VIEW: .DOCX IMPORTER + BACKUP + GITHUB GIST SYNC
+  // VIEW: .DOCX IMPORTER & LOCAL BACKUP
   // =========================================================================
   function renderSyncAndImport(root) {
     const decks = Store.getAllDecks();
-    const gist = Store.getState().gist || {};
-    const isConnected = Boolean(gist.token);
-    const pairCode = isConnected ? Store.encodePairingCode(gist.token, gist.gistId) : '';
-    const pairUrl = isConnected ? `https://opossym0078.github.io/lexilab/#pair=${encodeURIComponent(pairCode)}` : '';
-    const tokenHelpUrl = 'https://github.com/settings/tokens/new?scopes=gist&description=LexiLab+Sync';
-    let qrSvgHtml = '';
-    if (isConnected && window.QrCode && typeof QrCode.renderSvg === 'function') {
-      try {
-        qrSvgHtml = QrCode.renderSvg(pairUrl, { size: 196 });
-      } catch (_) {
-        qrSvgHtml = '';
-      }
-    }
 
     root.innerHTML = `
       <div class="page-head">
         <div>
-          <h1>Синхронизация и импорт</h1>
-          <p>Синхронизируй прогресс между ноутбуком и телефоном, добавляй слова из .docx</p>
+          <h1>Импорт и бэкап</h1>
+          <p>Добавляй новые слова из Word (.docx) и сохраняй локальный бэкап</p>
         </div>
-      </div>
-
-      ${pendingApkDeepLink ? `
-        <div class="feedback-banner ok" style="margin-bottom:14px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap;">
-          <span><strong>Код получен!</strong> Если установлено приложение LexiLab на Android, передай ключ туда в один тап:</span>
-          <a class="btn primary sm" href="${esc(pendingApkDeepLink)}">Открыть в LexiLab (APK)</a>
-        </div>
-      ` : ''}
-
-      <div class="card sync-connect-card" style="margin-bottom:14px;">
-        <div class="sync-head-row">
-          <div>
-            <h3 style="margin:0 0 2px;">Синхронизация (телефон ↔ ноутбук)</h3>
-            <small style="color:var(--text-muted);">Хранится в твоём приватном GitHub Gist с умным слиянием</small>
-          </div>
-          <span class="badge ${isConnected ? 'success' : ''}">${isConnected ? 'Подключено' : 'Не подключено'}</span>
-        </div>
-
-        ${!isConnected ? `
-          <div class="sync-steps">
-            <div class="sync-step-box">
-              <div class="sync-step-num">Шаг 1 · один раз на компьютере</div>
-              <p style="margin:0 0 10px; font-size:13.5px; color:var(--text-muted);">
-                Создай токен GitHub (право <code>gist</code> уже отмечено по ссылке, нажми внизу зелёную кнопку <b>Generate token</b> и скопируй его).
-              </p>
-              <a class="btn sm tinted" href="${tokenHelpUrl}" target="_blank" rel="noopener">Создать GitHub-токен (право gist) ↗</a>
-            </div>
-            <div class="sync-step-box">
-              <div class="sync-step-num">Шаг 2 · подключение этого устройства</div>
-              <p style="margin:0 0 10px; font-size:13.5px; color:var(--text-muted);">
-                Вставь сюда токен <code>ghp_...</code> с шага 1, либо код подключения <code>LL1:...</code> с другого устройства (или отсканируй QR).
-              </p>
-              <div class="input-row">
-                <input class="text-input" type="password" id="syncCodeInput" placeholder="Токен ghp_... или код LL1:..." autocomplete="off" />
-                <button class="btn primary sm" id="btnSyncConnect">Подключить</button>
-                <button class="btn sm subtle" id="btnScanQr">Сканировать QR</button>
-              </div>
-            </div>
-          </div>
-        ` : `
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-top:6px;">
-            <button class="btn primary sm" id="btnGistSync">Синхронизировать сейчас</button>
-            <button class="btn sm danger" id="btnGistDisconnect">Отключить</button>
-            <label class="pop-switch" style="margin-left:auto; gap:8px;">
-              <span style="font-size:13px; color:var(--text-muted);">Автосинк</span>
-              <input type="checkbox" id="autoSyncToggle" ${gist.autoSync !== false ? 'checked' : ''} />
-            </label>
-          </div>
-          ${gist.lastSync ? `<div style="margin-top:8px; font-size:12.5px; color:var(--text-soft);">Последняя синхронизация: ${new Date(gist.lastSync).toLocaleString('ru-RU')}</div>` : ''}
-
-          <div class="qr-wrap">
-            ${qrSvgHtml ? `<div class="qr-svg-box">${qrSvgHtml}</div>` : ''}
-            <div class="qr-meta">
-              <strong>Подключить телефон или второе устройство</strong>
-              <span style="font-size:13px; color:var(--text-muted);">
-                В приложении на телефоне открой <b>Импорт → Сканировать QR</b> и наведи на этот код, либо скопируй код <code>LL1:...</code> и вставь вручную.
-              </span>
-              <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:4px;">
-                <button class="btn sm tinted" id="btnCopyPairCode">Скопировать код (LL1:...)</button>
-                <button class="btn sm subtle" id="btnCopyPairLink">Скопировать ссылку</button>
-              </div>
-              <small style="color:var(--text-soft);">Код содержит ключ доступа к твоему Gist — никому его не пересылай.</small>
-            </div>
-          </div>
-
-          <details class="sync-details" style="margin-top:14px;">
-            <summary style="font-size:13.5px; color:var(--text-muted);">
-              <span>Ручные настройки и принудительный Push / Pull</span>
-              <span class="badge">${gist.gistId ? `ID: ${esc(gist.gistId.slice(0, 8))}…` : 'авто'}</span>
-            </summary>
-            <div class="form-grid" style="margin-top:10px;">
-              <div class="field">
-                <label>Gist ID</label>
-                <input type="text" id="gistId" value="${esc(gist.gistId || '')}" placeholder="автоопределение по аккаунту" />
-              </div>
-              <div style="display:flex; gap:8px; flex-wrap:wrap;">
-                <button class="btn sm subtle" id="btnGistPush">Перезаписать облако (Push)</button>
-                <button class="btn sm subtle" id="btnGistPull">Загрузить из облака (Pull)</button>
-              </div>
-            </div>
-          </details>
-        `}
       </div>
 
       <div class="card" style="margin-bottom:14px;">
@@ -1516,87 +1438,6 @@
         toast(`Ошибка JSON: ${err.message}`);
       }
     });
-
-    // Bind Gist Sync & Pairing
-    root.querySelector('#btnSyncConnect')?.addEventListener('click', async () => {
-      const raw = root.querySelector('#syncCodeInput')?.value || '';
-      try {
-        await handlePairingCode(raw);
-      } catch (err) {
-        toast(err.message);
-      }
-    });
-    root.querySelector('#syncCodeInput')?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        root.querySelector('#btnSyncConnect')?.click();
-      }
-    });
-    root.querySelector('#btnScanQr')?.addEventListener('click', () => openQrScannerModal());
-
-    root.querySelector('#btnGistSync')?.addEventListener('click', async () => {
-      try {
-        toast('Синхронизирую...');
-        await Store.syncGist('sync');
-        applyThemeAndAccent();
-        toast('Синхронизация завершена!');
-        renderSyncAndImport(root);
-      } catch (err) {
-        toast(err.message);
-      }
-    });
-    root.querySelector('#btnGistDisconnect')?.addEventListener('click', () => {
-      Store.disconnectGist();
-      pendingApkDeepLink = '';
-      toast('Синхронизация отключена');
-      renderSyncAndImport(root);
-    });
-    root.querySelector('#autoSyncToggle')?.addEventListener('change', (e) => {
-      Store.setGistConfig({ autoSync: e.target.checked });
-      if (e.target.checked) Store.scheduleAutoSync();
-      toast(e.target.checked ? 'Автосинхронизация включена' : 'Автосинхронизация выключена');
-    });
-    root.querySelector('#btnCopyPairCode')?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(pairCode);
-        toast('Код подключения скопирован');
-      } catch {
-        toast('Не удалось скопировать');
-      }
-    });
-    root.querySelector('#btnCopyPairLink')?.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(pairUrl);
-        toast('Ссылка для подключения скопирована');
-      } catch {
-        toast('Не удалось скопировать');
-      }
-    });
-    root.querySelector('#gistId')?.addEventListener('change', (e) => {
-      Store.setGistConfig({ gistId: e.target.value.trim() });
-    });
-
-    root.querySelector('#btnGistPush')?.addEventListener('click', async () => {
-      try {
-        toast('Отправляю в GitHub Gist...');
-        const res = await Store.syncGist('push');
-        toast(`Облако обновлено! Gist ID: ${res.gistId}`);
-        renderSyncAndImport(root);
-      } catch (err) {
-        toast(err.message);
-      }
-    });
-    root.querySelector('#btnGistPull')?.addEventListener('click', async () => {
-      try {
-        toast('Загружаю из GitHub Gist...');
-        await Store.syncGist('pull');
-        applyThemeAndAccent();
-        toast('Прогресс загружен из облака!');
-        renderSyncAndImport(root);
-      } catch (err) {
-        toast(err.message);
-      }
-    });
   }
 
   function renderImportPreviewHtml(imp, decks) {
@@ -1651,6 +1492,13 @@
       updateGlobalBadges();
       updateSyncIndicator();
       if (TRAINING_VIEWS.has(currentView)) syncStudyHeaderControls();
+      const topPop = document.getElementById('topSettingsPopover');
+      if (topPop && !topPop.classList.contains('hidden')) {
+        const ae = document.activeElement;
+        if (!ae || !topPop.contains(ae) || !['INPUT', 'TEXTAREA'].includes(ae.tagName)) {
+          renderTopSettingsPopover();
+        }
+      }
     });
 
     // Browse navigation
@@ -1658,10 +1506,11 @@
       el.addEventListener('click', () => navigate(el.dataset.view));
     });
     document.getElementById('topStreakChip')?.addEventListener('click', () => navigate('flashcards'));
-    document.getElementById('topSyncBtn')?.addEventListener('click', async () => {
+    document.getElementById('topSyncBtn')?.addEventListener('click', async (e) => {
       const gist = Store.getState().gist || {};
       if (!gist.token) {
-        navigate('sync');
+        e.stopPropagation();
+        openTopSettingsPopover({ focusSync: true });
         return;
       }
       try {
@@ -1689,6 +1538,10 @@
     const settingsPop = document.getElementById('studySettingsPopover');
     const topSettingsBtn = document.getElementById('topSettingsBtn');
     const topSettingsPop = document.getElementById('topSettingsPopover');
+
+    topSettingsPop?.addEventListener('click', (e) => {
+      e.stopPropagation();
+    });
 
     topSettingsBtn?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1825,7 +1678,6 @@
     handleBack,
     getDeckIconSvg,
     hexToRgba,
-    openSectionInDictionary,
     showCheckDrawer,
     hideCheckDrawer,
     isDrawerOpen

@@ -35,7 +35,7 @@
       dailyGoal: 20,
       soundFx: true,
       haptics: true,
-      wbMode: 'mixed',
+      matchPairs: 'auto',
       matchSpeak: false,
       sprintAutoNext: true,
       sprintDir: 'en-ru'
@@ -53,6 +53,7 @@
     const src = (parsed && typeof parsed === 'object') ? parsed : {};
     const loadedPrefs = { ...def.prefs, ...(src.prefs || {}) };
     if (loadedPrefs.rate === 0.95) loadedPrefs.rate = 1.0;
+    if (loadedPrefs.selectedDeck === 'fixes') loadedPrefs.selectedDeck = 'all';
 
     const updatedAt = Number(src.updatedAt) || 0;
     const knownIds = Array.isArray(src.knownIds) ? [...new Set(src.knownIds)] : [];
@@ -479,13 +480,12 @@
 
   function getCardsByDeck(deckId) {
     const all = getAllCards();
-    if (!deckId || deckId === 'all') return all;
+    if (!deckId || deckId === 'all' || deckId === 'fixes') return all;
     if (deckId === 'hard') return all.filter((c) => {
       if (isCardKnown(c.id)) return false;
       const s = state.srs[c.id];
       return s && (s.lapses > 0 || s.ease < 2.2);
     });
-    if (deckId === 'fixes') return all.filter((c) => c.fix);
     return all.filter((c) => c.deck === deckId);
   }
 

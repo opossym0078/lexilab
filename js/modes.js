@@ -428,7 +428,7 @@
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
 
   // =========================================================================
-  // NEW MODE: QUICK SPRINT (FREERICE x VOCABULARY.COM FLOW)
+  // NEW MODE: QUICK SPRINT
   // =========================================================================
   const spqState = {
     deckKey: '',
@@ -753,7 +753,7 @@
   }
 
   // =========================================================================
-  // MODE 1: FLASHCARDS (QUIZLET 3D FLIP + TOUCH SWIPE + SM-2)
+  // MODE 1: FLASHCARDS (3D FLIP + TOUCH SWIPE + SM-2)
   // =========================================================================
   const fcState = {
     scope: 'queue', // 'queue' | 'all' | 'hard'
@@ -927,7 +927,6 @@
               <div class="card-top-badges">
                 <span class="badge primary">${esc(getDeckTitle(card.deck))}</span>
                 <span class="badge ${statusClass}">${statusLabels[status]}</span>
-                ${card.fix ? '<span class="badge amber">Поправка</span>' : ''}
               </div>
               <button class="btn sm known-btn" data-fcknown title="Отметить как знакомое — убрать из тренировок">${CHECK_SVG} Знаю</button>
             </div>
