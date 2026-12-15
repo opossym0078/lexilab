@@ -10,6 +10,20 @@
   const maskHint = (t, lvl) => M().maskHint(t, lvl);
   const buildQuizOptions = (c, all, dir) => M().buildQuizOptions(c, all, dir);
   const formatScoreMeta = (ok, bad, combo) => M().formatScoreMeta(ok, bad, combo);
+  const normalizeEn = (s) => M().normalizeEn(s);
+  const buildClozeOptions = (c, all) => M().buildClozeOptions(c, all);
+
+  function hasCloze(c) {
+    return Boolean(c && c.example && c.cloze && c.example.toLowerCase().includes(c.cloze.toLowerCase()));
+  }
+
+  function speakEnOption(opt, card) {
+    if (!opt) return;
+    const opts = (card && normalizeEn(opt) === normalizeEn(card.en))
+      ? { cardId: card.id, kind: 'word' }
+      : { kind: 'word' };
+    Speech.speak(opt, opts);
+  }
 
   const SPEAKER_SVG = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
 
@@ -179,12 +193,71 @@
     };
   }
 
+  function makeRetryStep(step, allCards) {
+    if (!step) return step;
+    const card = step.card;
+
+    if (step.kind === 'cloze_type') {
+      return {
+        stepKey: `retry:clzc:${card.id}`,
+        kind: 'cloze_choice',
+        card,
+        target: card.cloze || card.en,
+        options: buildClozeOptions(card, allCards),
+        isRetry: true
+      };
+    }
+
+    if (step.kind === 'dictation') {
+      const built = buildQuizOptions(card, allCards, 'en-ru');
+      return {
+        stepKey: `retry:audc:${card.id}`,
+        kind: 'audio_choice',
+        card,
+        answer: built.answer,
+        options: built.options,
+        isRetry: true
+      };
+    }
+
+    if (step.kind === 'type_en') {
+      const hadRuEn = lessonState.steps.some(
+        (s) => s.kind === 'recognize' && s.dir === 'ru-en' && s.card && s.card.id === card.id
+      );
+      if (hadRuEn && hasCloze(card) && !lessonState.retryQueue.some((q) => q.stepKey === `retry:clzc:${card.id}`)) {
+        return {
+          stepKey: `retry:clzc:${card.id}`,
+          kind: 'cloze_choice',
+          card,
+          target: card.cloze || card.en,
+          options: buildClozeOptions(card, allCards),
+          isRetry: true
+        };
+      }
+      const built = buildQuizOptions(card, allCards, 'ru-en');
+      return {
+        stepKey: `retry:rec:ru-en:${card.id}`,
+        kind: 'recognize',
+        card,
+        dir: 'ru-en',
+        answer: built.answer,
+        options: built.options,
+        isRetry: true
+      };
+    }
+
+    return {
+      ...step,
+      options: Array.isArray(step.options) ? shuffle(step.options) : step.options,
+      isRetry: true
+    };
+  }
+
   function buildLessonSteps(cards, allCards) {
     if (!cards.length) return [];
     const steps = [];
     const n = cards.length;
     const at = (i) => cards[i % n];
-    const hasCloze = (c) => Boolean(c && c.example && c.cloze && c.example.toLowerCase().includes(c.cloze.toLowerCase()));
 
     // 1. Recognition (EN->RU / RU->EN)
     const recCount = n === 1 ? 2 : Math.min(4, Math.max(2, n - 1));
@@ -217,8 +290,11 @@
 
   function initTransientStepState(step) {
     if (!step) return null;
-    if (step.kind === 'recognize') {
+    if (step.kind === 'recognize' || step.kind === 'cloze_choice') {
       return { answered: false, isCorrect: false, picked: '' };
+    }
+    if (step.kind === 'audio_choice') {
+      return { answered: false, isCorrect: false, picked: '', _autoPlayed: false };
     }
     if (step.kind === 'pairs') {
       return {
@@ -309,6 +385,9 @@
       const current = lessonState.retryQueue.shift();
       if (current && current._failedLastTry) {
         current._failedLastTry = false;
+        if (Array.isArray(current.options)) {
+          current.options = shuffle(current.options);
+        }
         lessonState.retryQueue.push(current);
       }
       if (!lessonState.retryQueue.length) {
@@ -472,7 +551,9 @@
       Speech.preload(step.card);
     }
 
-    const modeBadgeLabel = lessonState.mode === 'mistakes' ? '🩹 Работа над ошибками' : 'Урок';
+    const modeBadgeLabel = step.isRetry
+      ? 'Закрепление'
+      : (lessonState.mode === 'mistakes' ? '🩹 Работа над ошибками' : 'Урок');
 
     const metaHtml = lessonState.combo >= 2
       ? `<span class="meta-combo">🔥×${lessonState.combo}</span>`
@@ -487,7 +568,7 @@
     });
 
     const retryBanner = lessonState.inRetryPhase
-      ? `<div class="retry-phase-pill">🔧 Исправь ошибки · осталось ${lessonState.retryQueue.length}</div>`
+      ? `<div class="retry-phase-pill">🔧 Закрепление ошибок · осталось ${lessonState.retryQueue.length}</div>`
       : '';
 
     const handleStepResult = (isCorrect, card, drawerCfg) => {
@@ -510,11 +591,11 @@
         playFx('bad');
         if (lessonState.inRetryPhase) {
           step._failedLastTry = true;
-        } else if (!lessonState.retryQueue.some((q) => q.stepKey === step.stepKey)) {
-          lessonState.retryQueue.push({
-            ...step,
-            isRetry: true
-          });
+        } else {
+          const retryStep = makeRetryStep(step, Store.getAllCards());
+          if (!lessonState.retryQueue.some((q) => q.stepKey === retryStep.stepKey)) {
+            lessonState.retryQueue.push(retryStep);
+          }
         }
       }
 
@@ -572,15 +653,17 @@
               if (st.answered) {
                 if (opt === expectedAnswer) cls += ' correct';
                 else if (opt === st.picked) cls += ' wrong';
+                if (!isEnRu) cls += ' opt-answered';
               }
-              return `<button class="${cls}" data-lsopt="${esc(opt)}" ${st.answered ? 'disabled' : ''}>
+              const disAttr = (st.answered && isEnRu) ? 'disabled' : '';
+              const titleAttr = (st.answered && !isEnRu) ? 'title="Нажми, чтобы озвучить"' : '';
+              return `<button class="${cls}" data-lsopt="${esc(opt)}" ${disAttr} ${titleAttr}>
                 <span class="opt-key">${i + 1}</span>
                 <span class="opt-text">${esc(opt)}</span>
               </button>`;
             }).join('')}
           </div>
         </div>
-        <div class="kbd-hint">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> продолжить</div>
       `;
 
       if (isEnRu && !st.answered) {
@@ -589,6 +672,177 @@
       root.querySelector('#lsRecSpeak')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
 
       const pickRec = (opt) => {
+        if (st.answered) return;
+        if (!isEnRu) speakEnOption(opt, card);
+        st.picked = opt;
+        st.answered = true;
+        st.isCorrect = opt === expectedAnswer;
+        renderLesson(root);
+        handleStepResult(st.isCorrect, card, {
+          title: st.isCorrect ? (lessonState.combo + 1 >= 3 ? `Точно! Серия ×${lessonState.combo + 1}` : 'Верно!') : `Правильный ответ: ${expectedAnswer}`,
+          detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.example ? `<div style="margin-top:4px; font-size:13px; opacity:0.88;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}`,
+          audioText: card.en,
+          audioOpts: { cardId: card.id, kind: 'word' }
+        });
+      };
+
+      root.querySelectorAll('[data-lsopt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const opt = b.dataset.lsopt;
+          if (st.answered) {
+            if (!isEnRu) speakEnOption(opt, card);
+            return;
+          }
+          pickRec(opt);
+        });
+      });
+      window.onkeydown = (e) => {
+        if (shouldIgnoreKey(e)) return;
+        if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
+          const opt = step.options[Number(e.key) - 1];
+          if (opt !== undefined) { e.preventDefault(); pickRec(opt); }
+        } else if (e.key.toLowerCase() === 'r' && (isEnRu || st.answered)) {
+          Speech.speak(card.en, { cardId: card.id, kind: 'word' });
+        }
+      };
+      return;
+    }
+
+    if (step.kind === 'cloze_choice') {
+      const card = step.card;
+      const target = step.target || card.cloze || card.en;
+      const blankHtml = st.answered
+        ? `<span class="cloze-blank ${st.isCorrect ? 'ok' : 'bad'}">${esc(target)}</span>`
+        : '<span class="cloze-blank">_______</span>';
+      const sentenceHtml = esc(card.example || '').replace(
+        new RegExp(esc(target).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
+        blankHtml
+      );
+
+      root.innerHTML = `
+        ${retryBanner}
+        <div class="quiz-card">
+          <div class="card-top-row">
+            <div class="card-top-badges">
+              <span class="badge primary">${esc(modeBadgeLabel)}</span>
+              <span class="badge">Пропуск · выбор</span>
+            </div>
+            <span class="badge">${esc(getDeckTitle(card.deck))}</span>
+          </div>
+
+          <div class="cloze-ru-hint">
+            <span class="badge amber">${esc(cleanRuForQuiz(card.ru))}</span>
+          </div>
+          <div class="cloze-sentence">${sentenceHtml}</div>
+
+          <div class="options-grid">
+            ${step.options.map((opt, i) => {
+              let cls = 'opt-btn';
+              if (st.answered) {
+                if (normalizeEn(opt) === normalizeEn(target)) cls += ' correct';
+                else if (normalizeEn(opt) === normalizeEn(st.picked)) cls += ' wrong';
+                cls += ' opt-answered';
+              }
+              const titleAttr = st.answered ? 'title="Нажми, чтобы озвучить"' : '';
+              return `<button class="${cls}" data-lsclzopt="${esc(opt)}" ${titleAttr}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      const pickCloze = (opt) => {
+        if (st.answered) return;
+        speakEnOption(opt, card);
+        st.picked = opt;
+        st.answered = true;
+        st.isCorrect = normalizeEn(opt) === normalizeEn(target);
+        renderLesson(root);
+        handleStepResult(st.isCorrect, card, {
+          title: st.isCorrect ? (lessonState.combo + 1 >= 3 ? `Точно! Серия ×${lessonState.combo + 1}` : 'Верно!') : `Правильный ответ: ${target}`,
+          detailHtml: `<div><strong>${esc(card.en)}</strong> ${card.ipa ? `<span class="dict-ipa">${esc(card.ipa)}</span>` : ''} — ${esc(card.ru)}</div>${card.example ? `<div style="margin-top:4px; font-size:13px; opacity:0.88;">${highlightInSentence(card.example, card.cloze || card.en)}</div>` : ''}`,
+          audioText: card.example || card.en,
+          audioOpts: card.example ? { cardId: card.id, kind: 'example', raw: true } : { cardId: card.id, kind: 'word' }
+        });
+      };
+
+      root.querySelectorAll('[data-lsclzopt]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const opt = b.dataset.lsclzopt;
+          if (st.answered) {
+            speakEnOption(opt, card);
+            return;
+          }
+          pickCloze(opt);
+        });
+      });
+
+      window.onkeydown = (e) => {
+        if (shouldIgnoreKey(e)) return;
+        if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
+          const opt = step.options[Number(e.key) - 1];
+          if (opt !== undefined) { e.preventDefault(); pickCloze(opt); }
+        } else if (st.answered && e.key.toLowerCase() === 'r') {
+          if (card.example) Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true });
+          else Speech.speak(card.en, { cardId: card.id, kind: 'word' });
+        }
+      };
+      return;
+    }
+
+    if (step.kind === 'audio_choice') {
+      const card = step.card;
+      const expectedAnswer = step.answer;
+
+      root.innerHTML = `
+        ${retryBanner}
+        <div class="quiz-card">
+          <div class="card-top-row">
+            <div class="card-top-badges">
+              <span class="badge primary">${esc(modeBadgeLabel)}</span>
+              <span class="badge">На слух · выбор</span>
+            </div>
+            <span class="badge">${esc(getDeckTitle(card.deck))}</span>
+          </div>
+
+          <div class="audio-orb-wrap" style="padding:10px 0 14px;">
+            <button class="audio-orb" id="lsAudPlay" title="Прослушать">
+              <svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>
+            </button>
+            <div style="display:flex; gap:8px; flex-wrap:wrap; justify-content:center;">
+              <button class="btn sm subtle" id="lsAudSlow">🐢 0.7×</button>
+              ${card.example ? '<button class="btn sm subtle" id="lsAudCtx">В контексте</button>' : ''}
+            </div>
+          </div>
+
+          <div class="options-grid">
+            ${step.options.map((opt, i) => {
+              let cls = 'opt-btn';
+              if (st.answered) {
+                if (opt === expectedAnswer) cls += ' correct';
+                else if (opt === st.picked) cls += ' wrong';
+              }
+              return `<button class="${cls}" data-lsaudopt="${esc(opt)}" ${st.answered ? 'disabled' : ''}>
+                <span class="opt-key">${i + 1}</span>
+                <span class="opt-text">${esc(opt)}</span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>
+      `;
+
+      if (!st.answered && !st._autoPlayed) {
+        st._autoPlayed = true;
+        Speech.speak(card.en, { cardId: card.id, kind: 'word' });
+      }
+
+      root.querySelector('#lsAudPlay')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word' }));
+      root.querySelector('#lsAudSlow')?.addEventListener('click', () => Speech.speak(card.en, { cardId: card.id, kind: 'word', rate: 0.7 }));
+      root.querySelector('#lsAudCtx')?.addEventListener('click', () => Speech.speak(card.example, { cardId: card.id, kind: 'example', raw: true }));
+
+      const pickAud = (opt) => {
         if (st.answered) return;
         st.picked = opt;
         st.answered = true;
@@ -602,12 +856,12 @@
         });
       };
 
-      root.querySelectorAll('[data-lsopt]').forEach((b) => b.addEventListener('click', () => pickRec(b.dataset.lsopt)));
+      root.querySelectorAll('[data-lsaudopt]').forEach((b) => b.addEventListener('click', () => pickAud(b.dataset.lsaudopt)));
       window.onkeydown = (e) => {
         if (shouldIgnoreKey(e)) return;
         if (!st.answered && ['1', '2', '3', '4'].includes(e.key)) {
           const opt = step.options[Number(e.key) - 1];
-          if (opt !== undefined) { e.preventDefault(); pickRec(opt); }
+          if (opt !== undefined) { e.preventDefault(); pickAud(opt); }
         } else if (e.key.toLowerCase() === 'r') {
           Speech.speak(card.en, { cardId: card.id, kind: 'word' });
         }
@@ -656,8 +910,6 @@
           st.selectedLeft = null;
           st.selectedRight = null;
           st.wrongPair = null;
-          const cardObj = step.cards.find((c) => c.id === l);
-          if (cardObj) Speech.speak(cardObj.en, { cardId: cardObj.id, kind: 'word' });
           if (st.matchedIds.size === step.cards.length) {
             st.finished = true;
             renderLesson(root);
@@ -690,7 +942,10 @@
       root.querySelectorAll('[data-lspairl]').forEach((b) => {
         b.addEventListener('click', () => {
           playFx('tile');
-          st.selectedLeft = b.dataset.lspairl;
+          const id = b.dataset.lspairl;
+          const cardObj = step.cards.find((c) => c.id === id);
+          if (cardObj) Speech.speak(cardObj.en, { cardId: cardObj.id, kind: 'word' });
+          st.selectedLeft = id;
           st.wrongPair = null;
           if (st.selectedRight) checkPairMatch();
           else renderLesson(root);
@@ -770,7 +1025,6 @@
           ` : ''}
         </div>
       </div>
-      <div class="kbd-hint">Клавиши: <kbd>Enter</kbd> проверить / продолжить ${isDict ? '· <kbd>R</kbd> повтор' : ''}</div>
     `;
 
     if (isDict && !st.answered && !st._autoPlayed) {

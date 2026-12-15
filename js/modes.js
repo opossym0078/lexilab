@@ -424,6 +424,14 @@
     if (queue[idx + 1]) Speech.preload(queue[idx + 1]);
   }
 
+  function speakEnOption(opt, card) {
+    if (!opt) return;
+    const opts = (card && normalizeEn(opt) === normalizeEn(card.en))
+      ? { cardId: card.id, kind: 'word' }
+      : { kind: 'word' };
+    Speech.speak(opt, opts);
+  }
+
   const SPEAKER_SVG = '<svg viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>';
   const CHECK_SVG = '<svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"/></svg>';
 
@@ -607,15 +615,17 @@
             if (spqState.answered) {
               if (opt === expectedAnswer) cls += ' correct';
               else if (opt === spqState.picked) cls += ' wrong';
+              if (dir === 'ru-en') cls += ' opt-answered';
             }
-            return `<button class="${cls}" data-spqopt="${esc(opt)}" ${spqState.answered ? 'disabled' : ''}>
+            const disAttr = (spqState.answered && dir !== 'ru-en') ? 'disabled' : '';
+            const titleAttr = (spqState.answered && dir === 'ru-en') ? 'title="Нажми, чтобы озвучить"' : '';
+            return `<button class="${cls}" data-spqopt="${esc(opt)}" ${disAttr} ${titleAttr}>
               <span class="opt-key">${i + 1}</span>
               <span class="opt-text">${esc(opt)}</span>
             </button>`;
           }).join('')}
         </div>
       </div>
-      <div class="kbd-hint">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> дальше</div>
     `;
 
     const nextQ = () => {
@@ -641,6 +651,7 @@
     const pickAnswer = (opt) => {
       if (spqState.answered) return;
       clearSprintTimer();
+      if (dir === 'ru-en') speakEnOption(opt, card);
       spqState.picked = opt;
       spqState.isCorrect = opt === expectedAnswer;
       spqState.answered = true;
@@ -667,7 +678,7 @@
           onContinue: nextQ
         });
         if (Store.getState().prefs.sprintAutoNext !== false) {
-          spqState.autoTimer = setTimeout(nextQ, 900);
+          spqState.autoTimer = setTimeout(nextQ, dir === 'ru-en' ? 1100 : 900);
         }
       } else {
         spqState.combo = 0;
@@ -732,7 +743,17 @@
     });
 
     root.querySelectorAll('[data-spqopt]').forEach((b) => {
-      b.addEventListener('click', () => pickAnswer(b.dataset.spqopt));
+      b.addEventListener('click', () => {
+        const opt = b.dataset.spqopt;
+        if (spqState.answered) {
+          if (dir === 'ru-en') {
+            clearSprintTimer();
+            speakEnOption(opt, card);
+          }
+          return;
+        }
+        pickAnswer(opt);
+      });
     });
 
     window.onkeydown = (e) => {
@@ -743,7 +764,7 @@
           e.preventDefault();
           pickAnswer(spqState.options[idx]);
         }
-      } else if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') {
+      } else if ((e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'a') && (dir === 'en-ru' || spqState.answered)) {
         Speech.speak(card.en, { cardId: card.id, kind: 'word' });
       } else if (spqState.answered && !isDrawerOpen() && (e.key === 'Enter' || e.code === 'Space')) {
         e.preventDefault();
@@ -1006,8 +1027,6 @@
         </div>
         <div class="swipe-hint">Свайп после переворота: влево — «Снова», вправо — «Хорошо»</div>
       </div>
-
-      <div class="kbd-hint">Клавиши: <kbd>Space</kbd> перевернуть · <kbd>A</kbd> озвучить · <kbd>1</kbd>–<kbd>4</kbd> оценка</div>
     `;
 
     const card3d = root.querySelector('#fcCard3d');
@@ -1414,8 +1433,10 @@
               if (clState.answered) {
                 if (normalizeEn(opt) === normalizeEn(target)) cls += ' correct';
                 else if (normalizeEn(opt) === normalizeEn(clState.userAnswer)) cls += ' wrong';
+                cls += ' opt-answered';
               }
-              return `<button class="${cls}" data-opt="${esc(opt)}" ${clState.answered ? 'disabled' : ''}>
+              const titleAttr = clState.answered ? 'title="Нажми, чтобы озвучить"' : '';
+              return `<button class="${cls}" data-opt="${esc(opt)}" ${titleAttr}>
                 <span class="opt-key">${i + 1}</span>
                 <span class="opt-text">${esc(opt)}</span>
               </button>`;
@@ -1431,7 +1452,6 @@
           </div>
         `}
       </div>
-      <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
 
     root.querySelectorAll('#clModeSeg .seg-btn').forEach((btn) => {
@@ -1455,6 +1475,7 @@
 
     const submit = (val) => {
       if (clState.answered) return;
+      if (mode === 'choice') speakEnOption(val, card);
       clState.userAnswer = val;
       clState.isCorrect = matchAnswer(val, target, card.en);
       clState.answered = true;
@@ -1483,7 +1504,14 @@
     };
 
     root.querySelectorAll('[data-opt]').forEach((b) => {
-      b.addEventListener('click', () => submit(b.dataset.opt));
+      b.addEventListener('click', () => {
+        const opt = b.dataset.opt;
+        if (clState.answered) {
+          speakEnOption(opt, card);
+          return;
+        }
+        submit(opt);
+      });
     });
 
     const inp = root.querySelector('#clInput');
@@ -2176,7 +2204,6 @@
             <button class="btn subtle" id="auNext">Следующее →</button>
           </div>
         </div>
-        <div class="kbd-hint">Клавиши: <kbd>Space</kbd> старт / пауза · <kbd>←</kbd> <kbd>→</kbd> переключить слово</div>
       `;
       bindAuToolbar(root, deckId);
 
@@ -2314,7 +2341,6 @@
           </div>
         `}
       </div>
-      <div class="kbd-hint">${mode === 'choice' ? 'Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> повтор · <kbd>Enter</kbd> дальше' : 'Клавиши: <kbd>R</kbd> повтор · <kbd>Enter</kbd> проверить / дальше'}</div>
     `;
 
     bindAuToolbar(root, deckId);

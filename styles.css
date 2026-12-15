@@ -1265,7 +1265,7 @@ kbd {
   box-shadow: var(--shadow-xs);
   transition: transform 0.12s, border-color 0.14s, background 0.14s, box-shadow 0.14s;
 }
-.opt-btn:hover:not(:disabled) {
+.opt-btn:hover:not(:disabled):not(.opt-answered) {
   transform: translateY(-1px);
   border-color: var(--primary);
   background: var(--surface-tint);
@@ -1299,6 +1299,20 @@ kbd {
   animation: shake 0.28s;
 }
 .opt-btn.wrong .opt-key { background: var(--danger); color: #FFFFFF; }
+.opt-btn.opt-answered {
+  cursor: pointer;
+}
+.opt-btn.opt-answered:not(.correct):not(.wrong) {
+  opacity: 0.78;
+}
+.opt-btn.opt-answered:hover {
+  opacity: 1;
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.opt-btn.opt-answered:active {
+  transform: translateY(0);
+}
 
 .feedback-banner {
   margin-top: 16px;
@@ -1791,6 +1805,10 @@ kbd {
   .opt-key { display: none; }
 }
 
+@media (hover: none) and (pointer: coarse) {
+  .opt-key { display: none; }
+}
+
 @media (max-width: 560px) {
   .topbar-inner { gap: 8px; }
   .top-actions { gap: 6px; }
@@ -1842,11 +1860,6 @@ kbd {
 }
 .hero-lesson-btn span { font-size: 15.5px; font-weight: 800; line-height: 1.2; }
 .hero-lesson-btn small { font-size: 11.5px; font-weight: 600; opacity: 0.9; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hero-sub-ctas {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-}
 
 /* Hub Featured Cards */
 .hub-featured-grid {

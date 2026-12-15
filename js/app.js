@@ -730,10 +730,9 @@
         </div>
         <div style="display:flex; justify-content:space-between; align-items:center; margin-top:12px; gap:8px; flex-wrap:wrap;">
           <button class="btn sm tinted" id="wuOpenSprint">Открыть полный спринт</button>
-          <button class="btn sm primary" id="wuNext">Ещё слово → <kbd class="btn-kbd">Enter</kbd></button>
+          <button class="btn sm primary" id="wuNext">Ещё слово →</button>
         </div>
       ` : ''}
-      <div class="kbd-hint" style="margin-top:10px;">Клавиши: <kbd>1</kbd>–<kbd>4</kbd> ответ · <kbd>R</kbd> озвучить · <kbd>Enter</kbd> ещё слово</div>
     `;
 
     container.querySelector('#wuSpeak')?.addEventListener('click', (e) => {
@@ -812,7 +811,6 @@
     const goal = Store.getDailyGoalProgress();
     const circ = 2 * Math.PI * 30;
     const dashOffset = (circ * (1 - goal.pct / 100)).toFixed(1);
-    const modes = getTrainerItems();
 
     root.innerHTML = `
       <section class="home-hero">
@@ -851,29 +849,10 @@
             <span>▶ Начать урок</span>
             <small>3–5 мин · 5–6 слов</small>
           </button>
-          <div class="hero-sub-ctas">
-            <button class="btn sm tinted" id="heroStartMatch">⚡ Безумие пар</button>
-            <button class="btn sm subtle" id="heroStartSRS">Карточки SRS</button>
-          </div>
         </div>
       </section>
 
       <section class="warmup-card" id="warmupCard"></section>
-
-      <div class="section-head">
-        <p class="section-label">Режимы тренировки</p>
-      </div>
-      <section class="mode-pills-grid">
-        ${modes.map((m) => `
-          <button class="mode-tile" data-go="${m.id}">
-            <div class="mode-icon" style="background:${m.bg}; color:${m.color};">${m.svg}</div>
-            <div class="mode-tile-body">
-              <strong>${m.title}</strong>
-              <span>${m.desc}</span>
-            </div>
-          </button>
-        `).join('')}
-      </section>
 
       <div class="section-head">
         <p class="section-label">Учебные колоды (${decks.length})</p>
@@ -925,11 +904,6 @@
 
     root.querySelector('#heroStartLesson')?.addEventListener('click', () => {
       navigate('lesson', { mode: 'standard', deck: 'all' });
-    });
-    root.querySelector('#heroStartMatch')?.addEventListener('click', () => navigate('match', { deck: 'all' }));
-    root.querySelector('#heroStartSRS')?.addEventListener('click', () => navigate('flashcards', { deck: 'all' }));
-    root.querySelectorAll('[data-go]').forEach((b) => {
-      b.addEventListener('click', () => navigate(b.dataset.go));
     });
     root.querySelectorAll('[data-deckstart]').forEach((b) => {
       b.addEventListener('click', () => navigate(b.dataset.mode, { deck: b.dataset.deckstart }));

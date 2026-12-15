@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lexilab-v3.2.0';
+const CACHE_NAME = 'lexilab-v3.3.0';
 const AUDIO_CACHE = 'lexilab-audio-v2';
 const ASSETS = [
   './',
