@@ -2077,6 +2077,8 @@
 
     applyThemeAndAccent();
     updateSyncIndicator();
+    let lastRenderedStructureVersion = Store.getStructureVersion();
+    let structureRefreshQueued = false;
     Store.subscribe(() => {
       updateGlobalBadges();
       updateSyncIndicator();
@@ -2086,6 +2088,28 @@
         const ae = document.activeElement;
         if (!ae || !topPop.contains(ae) || !['INPUT', 'TEXTAREA'].includes(ae.tagName)) {
           renderTopSettingsPopover();
+        }
+      }
+      const nextStructureVersion = Store.getStructureVersion();
+      if (nextStructureVersion !== lastRenderedStructureVersion) {
+        lastRenderedStructureVersion = nextStructureVersion;
+        if (!structureRefreshQueued && ['home', 'dictionary', 'modes-hub', 'vocab', 'stats'].includes(currentView)) {
+          const mb = document.getElementById('modalBackdrop');
+          const modalOpen = mb && !mb.classList.contains('hidden');
+          const ae = document.activeElement;
+          const typing = ae && (['INPUT', 'TEXTAREA', 'SELECT'].includes(ae.tagName) || ae.isContentEditable);
+          if (!modalOpen && !typing) {
+            structureRefreshQueued = true;
+            requestAnimationFrame(() => {
+              structureRefreshQueued = false;
+              const mbNow = document.getElementById('modalBackdrop');
+              const aeNow = document.activeElement;
+              const typingNow = aeNow && (['INPUT', 'TEXTAREA', 'SELECT'].includes(aeNow.tagName) || aeNow.isContentEditable);
+              if ((!mbNow || mbNow.classList.contains('hidden')) && !typingNow && ['home', 'dictionary', 'modes-hub', 'vocab', 'stats'].includes(currentView)) {
+                renderCurrentView(false);
+              }
+            });
+          }
         }
       }
     });
@@ -2220,7 +2244,7 @@
 
     // Register Service Worker for offline PWA
     if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !window.LexiLabApp) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
     }
 
     navigate('home');
