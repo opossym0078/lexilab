@@ -200,6 +200,13 @@
     }
   }
 
+  function updateUpdateIndicator() {
+    const dot = document.getElementById('topUpdateDot');
+    if (!dot || !window.Updater) return;
+    const u = Updater.getState();
+    dot.classList.toggle('ready', Boolean(u.pending));
+  }
+
   function updateGlobalBadges() {
     const st = Store.getDeckStats('all');
     const dueCount = st.due > 0 ? st.due : Math.min(st.fresh, 15);
@@ -354,6 +361,31 @@
           <a class="pop-sync-link" href="${tokenHelpUrl}" target="_blank" rel="noopener">Создать GitHub-токен (gist) ↗</a>
         `}
       </div>
+
+      ${window.Updater ? (() => {
+        const u = Updater.getState();
+        const ver = u.version;
+        const verLabel = ver && ver.buildNumber
+          ? `сборка ${ver.buildNumber}${ver.isOta ? ' · OTA' : ''}`
+          : (u.mode === 'pwa' ? 'PWA' : 'Веб');
+        const busy = u.status === 'checking' || u.status === 'downloading' || u.status === 'downloading-apk';
+        const btnLabel = u.pending
+          ? (u.pending.type === 'apk' ? 'Установить APK' : 'Обновить сейчас')
+          : (busy ? (u.message || 'Проверяю...') : 'Проверить обновления');
+        return `
+          <div class="pop-divider"></div>
+          <div class="pop-row">
+            <div class="pop-sync-head">
+              <span class="pop-label">Автообновление</span>
+              <span class="badge ${u.pending ? 'primary' : ''}">${esc(u.pending ? 'Готово' : verLabel)}</span>
+            </div>
+            ${u.message && (busy || u.status === 'need-install-permission') ? `<div class="pop-sync-meta">${esc(u.message)}</div>` : ''}
+            <div class="pop-sync-actions">
+              <button type="button" class="btn ${u.pending ? 'primary' : 'subtle'} sm" id="topUpdateActionBtn" ${busy ? 'disabled' : ''}>${esc(btnLabel)}</button>
+            </div>
+          </div>
+        `;
+      })() : ''}
     `;
 
     pop.querySelectorAll('#topThemeSeg .seg-btn').forEach((b) => {
@@ -459,6 +491,17 @@
         toast('Прогресс загружен из облака!');
       } catch (err) {
         toast(err.message);
+      }
+    });
+
+    pop.querySelector('#topUpdateActionBtn')?.addEventListener('click', () => {
+      if (!window.Updater) return;
+      const u = Updater.getState();
+      if (u.pending) {
+        closeSettingsPopover();
+        Updater.apply();
+      } else {
+        Updater.check();
       }
     });
   }
@@ -2242,9 +2285,20 @@
       if (e.target.id === 'modalBackdrop') closeModal();
     });
 
-    // Register Service Worker for offline PWA
-    if ('serviceWorker' in navigator && location.protocol.startsWith('http') && !window.LexiLabApp) {
-      navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+    // Auto-updater (Android WebView Differential OTA / APK + PWA Service Worker refresh)
+    if (window.Updater) {
+      Updater.subscribe(() => {
+        updateUpdateIndicator();
+        const topPop = document.getElementById('topSettingsPopover');
+        if (topPop && !topPop.classList.contains('hidden')) {
+          const ae = document.activeElement;
+          if (!ae || !topPop.contains(ae) || !['INPUT', 'TEXTAREA'].includes(ae.tagName)) {
+            renderTopSettingsPopover();
+          }
+        }
+      });
+      Updater.init();
+      updateUpdateIndicator();
     }
 
     navigate('home');

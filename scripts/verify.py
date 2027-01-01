@@ -11,6 +11,7 @@ import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -145,25 +146,82 @@ def run_static_checks():
         "android-template/app/src/main/res/drawable/ic_launcher_fg.xml",
         "android-template/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml",
         "android-template/app/src/main/java/io/github/opossym0078/lexilab/MainActivity.java",
+        "android-template/app/src/main/java/io/github/opossym0078/lexilab/OtaConfig.java",
+        "android-template/app/src/main/java/io/github/opossym0078/lexilab/ApkFileProvider.java",
+        "scripts/build_ota_manifest.py",
     ]
     for rel in required_android:
         check((ROOT / rel).is_file(), f"Missing {rel}")
 
-    main_java_path = ROOT / "android-template/app/src/main/java/io/github/opossym0078/lexilab/MainActivity.java"
-    if main_java_path.is_file():
-        java_src = main_java_path.read_text(encoding="utf-8")
-        check("androidx." not in java_src, "MainActivity.java must not depend on androidx.*")
-        check(java_src.count("{") == java_src.count("}"), "Unbalanced braces in MainActivity.java")
+    java_files = [
+        ROOT / "android-template/app/src/main/java/io/github/opossym0078/lexilab/MainActivity.java",
+        ROOT / "android-template/app/src/main/java/io/github/opossym0078/lexilab/OtaConfig.java",
+        ROOT / "android-template/app/src/main/java/io/github/opossym0078/lexilab/ApkFileProvider.java",
+    ]
+    for jf in java_files:
+        if jf.is_file():
+            java_src = jf.read_text(encoding="utf-8")
+            check("androidx." not in java_src, f"{jf.name} must not depend on androidx.*")
+            check(java_src.count("{") == java_src.count("}"), f"Unbalanced braces in {jf.name}")
+
+    manifest_xml = ROOT / "android-template/app/src/main/AndroidManifest.xml"
+    if manifest_xml.is_file():
+        mxml = manifest_xml.read_text(encoding="utf-8")
+        check("REQUEST_INSTALL_PACKAGES" in mxml, "AndroidManifest.xml missing REQUEST_INSTALL_PACKAGES permission")
+        check("ApkFileProvider" in mxml, "AndroidManifest.xml missing ApkFileProvider registration")
 
     yml_path = ROOT / ".github/workflows/android.yml"
     check(yml_path.is_file(), "Missing .github/workflows/android.yml")
     if yml_path.is_file():
         yml = yml_path.read_text(encoding="utf-8")
-        check("validate:" in yml and "build:" in yml, "Workflow must define validate and build jobs")
+        check("validate:" in yml and "build:" in yml and "deploy-pages:" in yml, "Workflow must define validate, build, and deploy-pages jobs")
         check("android-template" in yml, "Workflow must reference android-template")
+        check("build_ota_manifest.py" in yml, "Workflow must run build_ota_manifest.py")
+
+    # 7. OTA manifest generator determinism & exclusion checks
+    ota_script = ROOT / "scripts/build_ota_manifest.py"
+    if ota_script.is_file():
+        sys.path.insert(0, str(ROOT / "scripts"))
+        try:
+            import build_ota_manifest as bom
+            with tempfile.TemporaryDirectory() as tmp:
+                site = Path(tmp) / "_site"
+                site.mkdir()
+                (site / "index.html").write_text("<!doctype html><title>LexiLab</title>", encoding="utf-8")
+                (site / "styles.css").write_text("body{margin:0}", encoding="utf-8")
+                (site / "sw.js").write_text("const CACHE_NAME = 'lexilab-v0';\n", encoding="utf-8")
+                (site / ".nojekyll").write_text("", encoding="utf-8")
+                (site / "ota-manifest.json").write_text("{}", encoding="utf-8")
+                (site / "apk-latest.json").write_text("{}", encoding="utf-8")
+
+                m1 = bom.build_ota_manifest(site, 10, 1, "lexilab-shell-v1", "abc1234")
+                m2 = bom.build_ota_manifest(site, 10, 1, "lexilab-shell-v1", "abc1234")
+                check(m1["schema"] == 1, "OTA manifest schema must be 1")
+                check("index.html" in m1["files"], "OTA manifest must contain index.html")
+                check("sw.js" not in m1["files"], "OTA manifest must exclude sw.js")
+                check("ota-manifest.json" not in m1["files"], "OTA manifest must exclude ota-manifest.json")
+                check("apk-latest.json" not in m1["files"], "OTA manifest must exclude apk-latest.json")
+                check(".nojekyll" not in m1["files"], "OTA manifest must exclude dotfiles")
+                check(m1["bundleHash"] == m2["bundleHash"], "OTA bundleHash must be deterministic across identical runs")
+
+                # Mutate 1 byte and verify bundleHash changes
+                (site / "styles.css").write_text("body{margin:1}", encoding="utf-8")
+                m3 = bom.build_ota_manifest(site, 10, 1, "lexilab-shell-v1", "abc1234")
+                check(m3["bundleHash"] != m1["bundleHash"], "OTA bundleHash must change on 1-byte file edit")
+
+                # Verify SW cache stamping uses bundleHash
+                bom.stamp_service_worker(site / "sw.js", m3["bundleHash"])
+                stamped_sw = (site / "sw.js").read_text(encoding="utf-8")
+                check(f"lexilab-{m3['bundleHash'][:12]}" in stamped_sw, "stamp_service_worker must stamp bundleHash into CACHE_NAME")
+
+                # Verify native version parser against committed OtaConfig.java
+                nv = bom.read_native_version(ROOT / "android-template/app/src/main/java/io/github/opossym0078/lexilab/OtaConfig.java")
+                check(nv >= 1, "OtaConfig.java NATIVE_VERSION must be >= 1")
+        except Exception as exc:
+            check(False, f"OTA manifest generator self-test failed: {exc}")
 
     if not errors:
-        print("[OK] Static data, audio, PWA cache, DOM ID, and Android template checks passed.")
+        print("[OK] Static data, audio, PWA cache, DOM ID, OTA manifest, and Android template checks passed.")
     return len(errors) == 0
 
 
@@ -355,6 +413,12 @@ def build_smoke_html():
       App.navigate('home');
       assert(root.innerHTML.includes('Сегодня в фокусе'), 'Navigates cleanly back to home');
 
+      // Settings popover includes auto-update control
+      document.getElementById('topSettingsBtn')?.click();
+      assert(Boolean(document.getElementById('topUpdateActionBtn')), 'Settings popover renders auto-update button');
+      assert(Boolean(window.Updater && typeof Updater.check === 'function' && typeof Updater.apply === 'function'), 'Updater API exposed');
+      document.getElementById('topSettingsBtn')?.click();
+
       // Flush recent distractors and verify key exists
       LexiUtils._flushRecentDist();
       assert(Boolean(localStorage.getItem('lexilab_recent_dist_v1')), 'Recent distractors flushed to localStorage');
@@ -396,6 +460,7 @@ def build_smoke_html():
   <script src="js/utils.js"></script>
   <script src="js/modes.js"></script>
   <script src="js/lesson.js"></script>
+  <script src="js/updater.js"></script>
   <script src="js/app.js"></script>
   {smoke_js}
 </body>

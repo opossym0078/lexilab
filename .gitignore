@@ -1,4 +1,5 @@
 android/
+_site/
 LexiLab.apk
 app.keystore
 __pycache__/

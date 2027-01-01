@@ -19,6 +19,12 @@ on:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: lexilab-release-pages
+  cancel-in-progress: false
 
 jobs:
   validate:
@@ -34,7 +40,7 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Проверить данные, PWA-кэш и синтаксис JS
+      - name: Проверить данные, PWA-кэш, OTA-манифест и синтаксис JS
         run: |
           python3 scripts/verify.py
           node --check sw.js js/*.js data/*.js
@@ -44,6 +50,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
 
       - uses: actions/setup-java@v4
         with:
@@ -78,16 +88,33 @@ jobs:
           echo "K_ALIAS=$K_ALIAS" >> "$GITHUB_ENV"
           echo "K_PASS=$K_PASS" >> "$GITHUB_ENV"
 
-      - name: Подготовить Android-проект и ресурсы
+      - name: Собрать _site, OTA-манифест и Android-проект
         run: |
           set -e
-          rm -rf android
+          rm -rf _site android
+          mkdir -p _site
+          cp index.html styles.css manifest.json sw.js _site/
+          cp -r data js icons audio _site/
+          touch _site/.nojekyll
+
           cp -r android-template android
           A=android/app/src/main
           mkdir -p "$A/assets/www" "$A/res/mipmap-xxxhdpi"
           cp index.html styles.css manifest.json sw.js "$A/assets/www/"
           cp -r data js icons audio "$A/assets/www/"
           cp icons/icon-512.png "$A/res/mipmap-xxxhdpi/ic_launcher.png"
+
+          python3 scripts/build_ota_manifest.py ota \
+            --root _site \
+            --out _site/ota-manifest.json \
+            --extra-out "$A/assets/www/ota-manifest.json" \
+            --build-number "${{ github.run_number }}" \
+            --native-version-from android-template/app/src/main/java/io/github/opossym0078/lexilab/OtaConfig.java \
+            --shell-version "lexilab-shell-v1" \
+            --commit "${GITHUB_SHA::7}" \
+            --repo "${{ github.repository }}" \
+            --write-ota-config "$A/java/io/github/opossym0078/lexilab/OtaConfig.java" \
+            --stamp-sw
 
       - name: Собрать APK
         working-directory: android
@@ -96,16 +123,48 @@ jobs:
           KS: ${{ github.workspace }}/app.keystore
         run: gradle assembleRelease --no-daemon
 
-      - name: Опубликовать LexiLab.apk в Release
+      - name: Опубликовать LexiLab.apk в Release и собрать apk-latest.json
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -e
           cp android/app/build/outputs/apk/release/app-release.apk LexiLab.apk
-          gh release create "v${{ github.run_number }}" LexiLab.apk -R "${{ github.repository }}" \
-            --title "LexiLab · сборка ${{ github.run_number }}" \
-            --notes "Установите LexiLab.apk на Android-смартфон." --latest
+          TAG="v${{ github.run_number }}"
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" LexiLab.apk --clobber -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" LexiLab.apk -R "${{ github.repository }}" \
+              --title "LexiLab · сборка ${{ github.run_number }}" \
+              --notes "Установите LexiLab.apk на Android-смартфон. Все последующие веб-обновления и новые слова устанавливаются автоматически (OTA)." \
+              --latest
+          fi
+
+          python3 scripts/build_ota_manifest.py apk \
+            --apk LexiLab.apk \
+            --out _site/apk-latest.json \
+            --version-code "${{ github.run_number }}" \
+            --version-name "2.4.${{ github.run_number }}" \
+            --native-version-from android-template/app/src/main/java/io/github/opossym0078/lexilab/OtaConfig.java \
+            --apk-url "https://github.com/${{ github.repository }}/releases/download/${TAG}/LexiLab.apk"
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
 
       - uses: actions/upload-artifact@v4
         with:
           name: LexiLab-apk
           path: LexiLab.apk
+
+  deploy-pages:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Опубликовать сайт и OTA-манифест на GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

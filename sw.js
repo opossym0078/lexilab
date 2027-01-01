@@ -14,6 +14,7 @@ const ASSETS = [
   './js/utils.js',
   './js/modes.js',
   './js/lesson.js',
+  './js/updater.js',
   './js/app.js',
   './icons/icon.svg',
   './icons/icon-192.png',
@@ -155,6 +156,10 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (url.origin !== self.location.origin) return;
+
+  if (url.pathname.endsWith('/ota-manifest.json') || url.pathname.endsWith('/apk-latest.json')) {
+    return;
+  }
 
   if (url.pathname.includes('/audio/')) {
     event.respondWith(handleAudioRequest(req, url));
