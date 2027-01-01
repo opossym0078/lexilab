@@ -200,6 +200,43 @@
     }
   }
 
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return Boolean(ok);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function getPairingCode() {
+    const g = Store.getState().gist || {};
+    if (!g.token) return '';
+    return Store.encodePairingCode(g.token, g.gistId || '');
+  }
+
+  function getPairingWebUrl(code) {
+    const base = (location.protocol === 'https:' && location.hostname !== 'appassets.androidplatform.net')
+      ? (location.origin + location.pathname)
+      : 'https://opossym0078.github.io/lexilab/';
+    return `${base}#pair=${encodeURIComponent(code)}`;
+  }
+
   function updateUpdateIndicator() {
     const dot = document.getElementById('topUpdateDot');
     if (!dot || !window.Updater) return;
@@ -339,13 +376,20 @@
             <button type="button" class="btn primary sm" id="topGistSyncBtn">Синхронизировать</button>
             <button type="button" class="btn danger sm" id="topGistDisconnectBtn">Отключить</button>
           </div>
+          <div class="pop-sync-actions">
+            <button type="button" class="btn subtle sm" id="topCopyPairCodeBtn">Код LL1:...</button>
+            <button type="button" class="btn subtle sm" id="topCopyPairLinkBtn">Ссылка для браузера</button>
+          </div>
           <label class="pop-switch">
             <span>Автосинхронизация</span>
             <input type="checkbox" id="topAutoSyncToggle" ${gist.autoSync !== false ? 'checked' : ''} />
           </label>
           <details class="pop-sync-details">
-            <summary>Push / Pull и Gist ID</summary>
+            <summary>Код подключения, Push / Pull и Gist ID</summary>
             <div class="pop-sync-advanced">
+              <div class="pop-sync-meta">Код для нового браузера/телефона (не Gist ID):</div>
+              <input class="pop-sync-input" type="text" id="topPairCodeInput" value="${esc(getPairingCode())}" readonly autocomplete="off" />
+              <div class="pop-sync-meta">Gist ID (только адрес облачного файла):</div>
               <input class="pop-sync-input" type="text" id="topGistIdInput" value="${esc(gist.gistId || '')}" placeholder="Gist ID (авто)" autocomplete="off" />
               <div class="pop-sync-actions">
                 <button type="button" class="btn subtle sm" id="topGistPushBtn">Push</button>
@@ -462,6 +506,21 @@
       Store.disconnectGist();
       toast('Синхронизация отключена');
       renderTopSettingsPopover();
+    });
+    pop.querySelector('#topCopyPairCodeBtn')?.addEventListener('click', async () => {
+      const code = getPairingCode();
+      if (!code) return;
+      const ok = await copyToClipboard(code);
+      toast(ok ? 'Код подключения (LL1:...) скопирован!' : 'Открой блок ниже и скопируй код вручную');
+    });
+    pop.querySelector('#topCopyPairLinkBtn')?.addEventListener('click', async () => {
+      const code = getPairingCode();
+      if (!code) return;
+      const ok = await copyToClipboard(getPairingWebUrl(code));
+      toast(ok ? 'Ссылка для подключения скопирована!' : 'Не удалось скопировать ссылку');
+    });
+    pop.querySelector('#topPairCodeInput')?.addEventListener('focus', (e) => {
+      e.target.select();
     });
     pop.querySelector('#topAutoSyncToggle')?.addEventListener('change', (e) => {
       Store.setGistConfig({ autoSync: e.target.checked });

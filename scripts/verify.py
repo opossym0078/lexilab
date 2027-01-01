@@ -299,10 +299,13 @@ def build_smoke_html():
       assert(Store.getDeckStats('all').known === (wasKnown ? 0 : 1), 'getDeckStats counts known cards');
       Store.setCardKnown(sample.id, false);
 
-      // Pairing code roundtrip
+      // Pairing code roundtrip & Gist ID guard
       const code = Store.encodePairingCode('ghp_testToken12345', 'gistABC');
       const decoded = Store.decodePairingCode(code);
       assert(decoded.token === 'ghp_testToken12345' && decoded.gistId === 'gistABC', 'Pairing code encode/decode roundtrip');
+      let gistIdErr = '';
+      try { Store.decodePairingCode('542f978dd8c74a40c4fd786cb5256633'); } catch (e) { gistIdErr = e.message || ''; }
+      assert(gistIdErr.includes('Gist ID'), 'decodePairingCode explains Gist ID vs LL1 pairing code');
 
       // 2. LexiUtils unit tests
       assert(LexiUtils.matchAnswer('realize', 'realise'), 'matchAnswer handles UK/US -ise/-ize');

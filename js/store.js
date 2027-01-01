@@ -953,6 +953,10 @@
       return { token: s, gistId: '' };
     }
 
+    if (/^[a-f0-9]{20,40}$/i.test(s) || /^https?:\/\/gist\.github\.com\//i.test(s)) {
+      throw new Error('Это Gist ID (только адрес), а не ключ доступа. Скопируй код «LL1:...» в ⚙ на подключённом устройстве или вставь GitHub-токен (ghp_...)');
+    }
+
     throw new Error('Неверный формат кода или токена');
   }
 
